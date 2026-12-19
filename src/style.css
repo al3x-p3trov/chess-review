@@ -129,8 +129,8 @@ cg-container svg svg { overflow: visible; }
 .cicon.pending { background: #4a4744; }
 
 /* variation player */
-.variation { background: var(--row); border-radius: 10px; padding: .75em; border-left: 4px solid var(--green); }
-.variation.now { border-left-color: #5b9bd5; }
+.variation { background: rgba(129, 182, 76, .1); border-radius: 10px; padding: .75em; border: 1px solid rgba(129, 182, 76, .55); }
+.variation.now { background: rgba(91, 155, 213, .1); border-color: rgba(91, 155, 213, .55); }
 .v-head { display: flex; align-items: center; gap: .55em; flex-wrap: wrap; }
 .v-tag { background: var(--green); color: #fff; font-weight: 800; padding: .15em .6em; border-radius: 4px; font-size: .85em; }
 .variation.now .v-tag { background: #5b9bd5; }
