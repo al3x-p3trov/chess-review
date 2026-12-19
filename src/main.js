@@ -1,12 +1,11 @@
 import { Chessground } from 'chessground';
 import 'chessground/assets/chessground.base.css';
-import 'chessground/assets/chessground.brown.css';
 import 'chessground/assets/chessground.cburnett.css';
 import './style.css';
 import { Chess } from 'chess.js';
 import { Engine } from './engine.js';
 import {
-  CLASSES, CLASS_ORDER, classifyGame, gameAccuracy, whiteEval, terminalEval, pvToSan, explain, estimateRating,
+  CLASSES, CLASS_ORDER, classifyGame, gameAccuracy, whiteEval, terminalEval, pvToSan, explain, coachBody, estimateRating,
 } from './analysis.js';
 import { parseGame, extractInput, loadFromUrl, recentChessCom, recentLichess, NeedUsername } from './import.js';
 
@@ -236,6 +235,20 @@ async function loadRecent() {
 }
 
 // ---------------- review ----------------
+const HEADLINE = { brilliant: "is brilliant", great: "is a great move", best: "is best", excellent: "is excellent", good: "is good", book: "is a book move", inaccuracy: "is an inaccuracy", mistake: "is a mistake", miss: "is a miss", blunder: "is a blunder" };
+
+function classIcon(cls, size = 'md') {
+  const K = CLASSES[cls];
+  return `<span class="cicon ${size}" style="background:${K.color}" title="${K.label}">${K.sym}</span>`;
+}
+
+function boardBadge(cls) {
+  // drawn in a 100x100 box whose origin is the square's centre (origin = square top-left; overflow visible via CSS)
+  const K = CLASSES[cls];
+  return `<g class="cbadge"><circle cx="84" cy="16" r="17" fill="${K.color}" stroke="#fff" stroke-width="3"/>` +
+    `<text x="84" y="16" text-anchor="middle" dominant-baseline="central" font-size="${K.sym.length > 1 && /[!?]/.test(K.sym) ? 17 : 18}" font-weight="800" fill="#fff" font-family="system-ui,sans-serif">${K.sym}</text></g>`;
+}
+
 async function renderReview(id) {
   const rec = getGame(id);
   if (!rec) { location.hash = '#/'; return; }
@@ -253,6 +266,7 @@ async function renderReview(id) {
   let acc = {};
   let alive = true;
   let showEngine = true;
+  let variation = null; // { kind, label, fens, ucis, sans, idx, score, startPly, timer }
 
   $('#app').innerHTML = `
   <div class="review">
@@ -263,41 +277,45 @@ async function renderReview(id) {
         <div class="board"><div id="board"></div></div>
       </div>
       <div class="player" id="pBot"></div>
-      <div class="nav">
-        <button data-nav="first" title="Start">⏮</button>
-        <button data-nav="prev" title="Back (←)">◀</button>
-        <button data-nav="next" title="Forward (→)">▶</button>
-        <button data-nav="last" title="End">⏭</button>
-        <button data-nav="flip" title="Flip board">⇅</button>
-      </div>
     </div>
-    <div class="side">
-      <div class="card progress" id="progress"><div class="bar"><div id="progfill"></div></div><span id="progtext">Starting engine…</span></div>
-      <div class="card coach" id="coach"></div>
-      <div class="card summary" id="summary"></div>
-      <div class="card graph-card"><svg id="graph" viewBox="0 0 600 130" preserveAspectRatio="none"></svg></div>
-      <div class="card moves" id="moves"></div>
-      <div class="card tools">
-        <label class="chk"><input type="checkbox" id="showEngine" checked /> Show engine arrow</label>
-        <button id="copyPgn" class="ghost">Copy PGN</button>
-        ${rec.url && /^https?:/.test(rec.url) ? `<a class="ghost btn" href="${esc(rec.url)}" target="_blank" rel="noopener">Open original ↗</a>` : ''}
-        <button id="reanalyse" class="ghost">Re-analyse</button>
+    <aside class="gr-panel">
+      <div class="gr-head"><span class="gr-star">★</span> Game Review</div>
+      <div class="gr-top">
+        <div class="progress" id="progress"><div class="bar"><div id="progfill"></div></div><span id="progtext">Starting engine…</span></div>
+        <div class="coach" id="coach"></div>
       </div>
-    </div>
+      <div class="gr-body">
+        <div class="graph-wrap"><svg id="graph" viewBox="0 0 600 120" preserveAspectRatio="none"></svg></div>
+        <div class="summary" id="summary"></div>
+        <div class="moves" id="moves"></div>
+        <div class="tools">
+          <label class="chk"><input type="checkbox" id="showEngine" checked /> Engine arrow</label>
+          <button id="copyPgn" class="ghost sm">Copy PGN</button>
+          ${rec.url && /^https?:/.test(rec.url) ? `<a class="ghost btn sm" href="${esc(rec.url)}" target="_blank" rel="noopener">Original ↗</a>` : ''}
+          <button id="reanalyse" class="ghost sm">Re-analyse</button>
+        </div>
+      </div>
+      <div class="gr-foot">
+        <button data-nav="flip" title="Flip board" class="navb">⇅</button>
+        <button data-nav="first" title="Start" class="navb">⏮</button>
+        <button data-nav="prev" title="Back (←)" class="navb">◀</button>
+        <button data-nav="next" title="Forward (→)" class="navb">▶</button>
+        <button data-nav="last" title="End" class="navb">⏭</button>
+      </div>
+    </aside>
   </div>`;
 
   const cg = Chessground($('#board'), {
     fen: game.startFen, orientation, viewOnly: true, coordinates: true,
-    animation: { enabled: true, duration: 150 },
+    animation: { enabled: true, duration: 180 },
     drawable: { enabled: false, visible: true },
   });
 
   function playerBox(color) {
     const name = color === 'w' ? H.White : H.Black;
     const elo = color === 'w' ? H.WhiteElo : H.BlackElo;
-    const a = acc[color];
-    return `<span class="pc ${color}"></span><b>${esc(name || (color === 'w' ? 'White' : 'Black'))}</b> ${elo ? `<span class="muted">(${esc(elo)})</span>` : ''}
-      ${a != null ? `<span class="acc-chip">${a.toFixed(1)}</span>` : ''}`;
+    const nm = name || (color === 'w' ? 'White' : 'Black');
+    return `<span class="avatar ${color}">${esc(nm[0].toUpperCase())}</span><b>${esc(nm)}</b> ${elo ? `<span class="muted">(${esc(elo)})</span>` : ''}`;
   }
 
   function evalText(e) {
@@ -305,70 +323,190 @@ async function renderReview(id) {
     if (e.mated) return e.mated === 'w' ? '0-1' : '1-0';
     if (e.mate != null) return `M${Math.abs(e.mate)}`;
     const v = (e.cp || 0) / 100;
-    return (v > 0 ? '+' : '') + v.toFixed(1);
+    return (v > 0 ? '+' : '') + v.toFixed(2);
   }
 
+  function setEvalBar(we) {
+    const wp = we ? we.wp : 50;
+    const bar = $('#evalbar');
+    bar.classList.toggle('flipped', orientation === 'black');
+    $('#evalfill').style.height = wp + '%';
+    $('#evaltext').textContent = evalText(we).replace(/^\+/, '').replace(/(\.\d)\d$/, '$1');
+    $('#evaltext').className = wp >= 50 ? 'w' : 'b';
+  }
+
+  const moveNum = (i) => `${Math.floor(i / 2) + 1}${i % 2 === 0 ? '.' : '...'}`;
+  // move number label for a fen + san (used in variations)
+  const fenMoveLabel = (fen) => { const p = fen.split(' '); return p[1] === 'w' ? `${p[5]}.` : `${p[5]}...`; };
+
+  // ---------- variations ----------
+  function lineScoreWhite(line, fen) {
+    if (!line) return null;
+    const sign = fen.split(' ')[1] === 'w' ? 1 : -1;
+    const cp = line.cp != null ? sign * line.cp : null;
+    const mate = line.mate != null ? sign * line.mate : null;
+    return { cp, mate, wp: winPctFromWhite(cp, mate) };
+  }
+  const winPctFromWhite = (cp, mate) => (mate != null ? (mate > 0 ? 100 : 0) : 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * Math.max(-1000, Math.min(1000, cp)))) - 1));
+
+  function startLine(kind) {
+    stopAuto();
+    const c = classified.moves[ply - 1];
+    let start, line, label;
+    if (kind === 'best') {
+      if (!c || !c.bestLine?.length) return;
+      start = positions[ply - 1]; line = evals[ply - 1]?.lines?.[0]; label = 'Best line';
+    } else {
+      line = evals[ply]?.lines?.[0];
+      if (!line?.pv?.length) return;
+      start = positions[ply]; label = 'Engine now';
+    }
+    const pv = kind === 'best' ? c.bestLine : line.pv;
+    const ch = new Chess(start);
+    const fens = [start], ucis = [], sans = [];
+    for (const u of pv) {
+      try { const m = ch.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }); fens.push(ch.fen()); ucis.push(u); sans.push(m.san); } catch { break; }
+    }
+    if (!ucis.length) return;
+    variation = { kind, label, fens, ucis, sans, idx: 0, score: lineScoreWhite(line, start), startPly: ply };
+    vGo(1);
+    startAuto();
+  }
+  function vGo(i) {
+    if (!variation) return;
+    variation.idx = Math.max(0, Math.min(variation.ucis.length, i));
+    update();
+  }
+  function stopAuto() { if (variation?.timer) { clearInterval(variation.timer); variation.timer = null; } }
+  function startAuto() {
+    if (!variation) return;
+    stopAuto();
+    if (variation.idx >= variation.ucis.length) variation.idx = 0;
+    variation.timer = setInterval(() => {
+      if (!variation || variation.idx >= variation.ucis.length) { stopAuto(); update(); return; }
+      vGo(variation.idx + 1);
+      if (variation.idx >= variation.ucis.length) { stopAuto(); update(); }
+    }, 1000);
+    update();
+  }
+  function exitLine() { stopAuto(); variation = null; update(); }
+
+  // ---------- main view ----------
   function update() {
+    if (variation) return updateVariation();
     const fen = positions[ply];
     const mv = game.moves[ply - 1];
     const c = classified.moves[ply - 1];
     const ev = evals[ply];
     const shapes = [];
-    if (c && !c.isBest && c.bestUci && c.cls !== 'book' && !['best', 'great', 'brilliant'].includes(c.cls)) {
-      shapes.push({ orig: c.bestUci.slice(0, 2), dest: c.bestUci.slice(2, 4), brush: 'green' });
-    }
-    if (showEngine && ev && ev.lines && ev.lines[0] && ev.lines[0].pv[0]) {
+    const notBest = c && !['best', 'great', 'brilliant', 'book'].includes(c.cls) && !c.isBest;
+    if (notBest && c.bestUci) shapes.push({ orig: c.bestUci.slice(0, 2), dest: c.bestUci.slice(2, 4), brush: 'green' });
+    if (showEngine && ev?.lines?.[0]?.pv[0]) {
       const u = ev.lines[0].pv[0];
       shapes.push({ orig: u.slice(0, 2), dest: u.slice(2, 4), brush: 'paleBlue' });
     }
-    if (mv && c) shapes.push({ orig: mv.to, label: { text: CLASSES[c.cls].sym, fill: CLASSES[c.cls].color } });
+    if (mv && c) shapes.push({ orig: mv.to, customSvg: { html: boardBadge(c.cls) } });
     const ch = new Chess(fen);
     cg.set({
       fen, orientation, lastMove: mv ? [mv.from, mv.to] : undefined, check: ch.inCheck() ? (ch.turn() === 'w' ? 'white' : 'black') : false,
       drawable: { autoShapes: shapes },
     });
+    $('.board').dataset.cls = c ? c.cls : '';
 
-    // eval bar
     const we = ev ? whiteEval(ev, fen) : null;
-    const wp = we ? we.wp : 50;
-    const bar = $('#evalbar');
-    bar.classList.toggle('flipped', orientation === 'black');
-    $('#evalfill').style.height = wp + '%';
-    $('#evaltext').textContent = evalText(we);
-    $('#evaltext').className = wp >= 50 ? 'w' : 'b';
-
+    setEvalBar(we);
     const topColor = orientation === 'white' ? 'b' : 'w';
     $('#pTop').innerHTML = playerBox(topColor);
     $('#pBot').innerHTML = playerBox(topColor === 'w' ? 'b' : 'w');
 
-    // coach
-    let html = '';
+    // coach bubble
+    let html;
     if (!mv) {
       const op = classified.opening;
-      html = `<div class="coach-head"><b>Start position</b></div><p class="muted">${op ? `Opening: <b>${esc(op[1])}</b> (${esc(op[0])})` : 'Use ← → or tap moves to step through the game.'}</p>`;
+      const done = evals.every(Boolean);
+      html = bubble(null, `<b>${done ? "Let's review this game!" : 'Analysing your game…'}</b>`,
+        `<p>${op ? `Opening: <b>${esc(op[1])}</b>` : 'Step through the moves with ▶ or the arrow keys.'}</p>`);
     } else if (!c) {
-      html = `<div class="coach-head"><b>${moveNum(ply - 1)} ${esc(mv.san)}</b></div><p class="muted">Analysing…</p>`;
+      html = bubble(null, `<b>${moveNum(ply - 1)} ${esc(mv.san)}</b>`, '<p class="muted">Analysing…</p>');
     } else {
       const K = CLASSES[c.cls];
-      const bestLine = c.bestLine && c.bestLine.length && !c.isBest ? pvToSan(mv.before, c.bestLine, 6).join(' ') : '';
-      const nextLine = ev && ev.lines && ev.lines[0] ? pvToSan(fen, ev.lines[0].pv, 6).join(' ') : '';
-      html = `<div class="coach-head"><span class="badge" style="background:${K.color}">${K.sym}</span>
-        <b>${moveNum(ply - 1)} ${esc(mv.san)}</b> <span style="color:${K.color}">${K.label}</span>
-        <span class="ev">${evalText(we)}</span></div>
-        <p>${esc(explain(mv, c, ev))}</p>
-        ${bestLine ? `<p class="line"><span class="muted">Best line:</span> ${esc(bestLine)}</p>` : ''}
-        ${nextLine ? `<p class="line"><span class="muted">Engine now:</span> ${esc(nextLine)}</p>` : ''}
-        ${c.opening ? `<p class="line muted">${esc(c.opening[0])} · ${esc(c.opening[1])}</p>` : ''}`;
+      const bestPreview = notBest && c.bestLine?.length ? pvToSan(mv.before, c.bestLine, 5).join(' ') : '';
+      const nowPreview = ev?.lines?.[0] ? pvToSan(fen, ev.lines[0].pv, 5).join(' ') : '';
+      html = bubble(c.cls, `${classIcon(c.cls)} <b>${esc(mv.san)}</b> <span style="color:${K.color}">${HEADLINE[c.cls]}</span>`,
+        `<p>${esc(coachBody(mv, c, ev))}</p>`,
+        evalText(we));
+      if (notBest) {
+        html += `<div class="line-actions">
+          <button class="btn3d green" id="playBest" title="Play the move you should have played">▶ Best line <span class="pv">${esc(bestPreview)}</span></button>
+          ${nowPreview ? `<button class="btn3d gray" id="playNow" title="See how the position plays out now">▶ Engine now <span class="pv">${esc(nowPreview)}</span></button>` : ''}
+        </div>`;
+      } else if (nowPreview && c.cls !== 'book') {
+        html += `<div class="line-actions"><button class="btn3d gray" id="playNow">▶ Engine line <span class="pv">${esc(nowPreview)}</span></button></div>`;
+      }
     }
     $('#coach').innerHTML = html;
+    $('#playBest') && ($('#playBest').onclick = () => startLine('best'));
+    $('#playNow') && ($('#playNow').onclick = () => startLine('now'));
 
     document.querySelectorAll('#moves .mv').forEach((el) => el.classList.toggle('cur', +el.dataset.ply === ply));
-    const cur = $('#moves .mv.cur');
-    if (cur) cur.scrollIntoView({ block: 'nearest' });
+    const cur = $('#moves .mv.cur'), box = $('#moves');
+    if (cur) {
+      const top = cur.offsetTop; // .moves is the offsetParent (position: relative)
+      if (top < box.scrollTop) box.scrollTop = top - 4;
+      else if (top + cur.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = top + cur.offsetHeight - box.clientHeight + 4;
+    }
     drawGraph();
   }
 
-  const moveNum = (i) => `${Math.floor(i / 2) + 1}${i % 2 === 0 ? '.' : '…'}`;
+  function bubble(cls, head, body, ev) {
+    return `<div class="bubble-row"><div class="coach-av">♞</div>
+      <div class="bubble ${cls ? 'c-' + cls : ''}"><div class="bubble-head">${head}${ev ? `<span class="ev">${ev}</span>` : ''}</div>${body}</div></div>`;
+  }
+
+  function updateVariation() {
+    const v = variation;
+    const fen = v.fens[v.idx];
+    const shapes = [];
+    if (v.idx < v.ucis.length) { const u = v.ucis[v.idx]; shapes.push({ orig: u.slice(0, 2), dest: u.slice(2, 4), brush: v.kind === 'best' ? 'green' : 'paleBlue' }); }
+    const last = v.idx > 0 ? v.ucis[v.idx - 1] : null;
+    const ch = new Chess(fen);
+    cg.set({
+      fen, orientation, lastMove: last ? [last.slice(0, 2), last.slice(2, 4)] : undefined,
+      check: ch.inCheck() ? (ch.turn() === 'w' ? 'white' : 'black') : false,
+      drawable: { autoShapes: shapes },
+    });
+    $('.board').dataset.cls = 'variation';
+    setEvalBar(v.score);
+
+    let chips = '';
+    for (let i = 0; i < v.sans.length; i++) {
+      const f = v.fens[i];
+      const showNum = i === 0 || f.split(' ')[1] === 'w';
+      chips += `${showNum ? `<span class="vnum">${fenMoveLabel(f)}</span>` : ''}<span class="vmv ${i + 1 === v.idx ? 'cur' : ''}" data-vi="${i + 1}">${esc(v.sans[i])}</span>`;
+    }
+    const playing = !!v.timer;
+    const from = game.moves[v.startPly - 1];
+    const sub = v.kind === 'best'
+      ? `Instead of ${moveNum(v.startPly - 1)} ${esc(from.san)}`
+      : `After ${moveNum(v.startPly - 1)} ${esc(from.san)}`;
+    $('#coach').innerHTML = `<div class="variation ${v.kind}">
+      <div class="v-head"><span class="v-tag">${v.label}</span><span class="muted small">${sub}</span><span class="ev">${evalText(v.score)}</span></div>
+      <div class="v-moves">${chips}</div>
+      <div class="v-ctl">
+        <button class="navb" id="vStart" title="Start of line">⏮</button>
+        <button class="navb" id="vPrev" title="Back (←)">◀</button>
+        <button class="navb" id="vPlay" title="${playing ? 'Pause' : 'Play'}">${playing ? '⏸' : '▶︎ Play'}</button>
+        <button class="navb" id="vNext" title="Forward (→)">▶</button>
+        <button class="btn3d gray" id="vExit" title="Back to the game (Esc)">✕ Back to game</button>
+      </div></div>`;
+    $('#coach').querySelectorAll('.vmv').forEach((el) => (el.onclick = () => { stopAuto(); vGo(+el.dataset.vi); }));
+    $('#vStart').onclick = () => { stopAuto(); vGo(0); };
+    $('#vPrev').onclick = () => { stopAuto(); vGo(v.idx - 1); };
+    $('#vNext').onclick = () => { stopAuto(); vGo(v.idx + 1); };
+    $('#vPlay').onclick = () => (v.timer ? (stopAuto(), update()) : startAuto());
+    $('#vExit').onclick = exitLine;
+    drawGraph();
+  }
 
   function renderMoves() {
     let h = '<div class="mvgrid">';
@@ -378,57 +516,60 @@ async function renderReview(id) {
         const m = game.moves[j];
         if (!m) { h += '<span></span>'; continue; }
         const c = classified.moves[j];
-        const K = c && CLASSES[c.cls];
-        h += `<span class="mv" data-ply="${j + 1}">${K ? `<i class="dot" style="background:${K.color}" title="${K.label}">${K.sym}</i>` : '<i class="dot pending"></i>'}${esc(m.san)}</span>`;
+        h += `<span class="mv" data-ply="${j + 1}">${c ? classIcon(c.cls, 'xs') : '<i class="cicon xs pending"></i>'}<span class="san">${esc(m.san)}</span></span>`;
       }
     }
     h += '</div>';
     $('#moves').innerHTML = h;
-    $('#moves').querySelectorAll('.mv').forEach((el) => (el.onclick = () => { ply = +el.dataset.ply; update(); }));
+    $('#moves').querySelectorAll('.mv').forEach((el) => (el.onclick = () => { exitLineQuiet(); ply = +el.dataset.ply; update(); }));
   }
+  const exitLineQuiet = () => { stopAuto(); variation = null; };
 
   function renderSummary() {
     const counts = { w: {}, b: {} };
     classified.moves.forEach((c, i) => { if (c) { const col = game.moves[i].color; counts[col][c.cls] = (counts[col][c.cls] || 0) + 1; } });
     const done = evals.every(Boolean);
-    const fmt = (a) => (a == null ? '—' : a.toFixed(1));
-    const est = (col) => { const r = estimateRating(acc[col]); return r && done ? r : '—'; };
+    const fmt = (a) => (a == null ? '–' : a.toFixed(1));
+    const est = (col) => { const r = estimateRating(acc[col]); return r && done ? r : '–'; };
+    const nm = (c) => esc((c === 'w' ? H.White : H.Black) || (c === 'w' ? 'White' : 'Black'));
     $('#summary').innerHTML = `
-      <div class="sum-head">
-        <div><div class="muted small">${esc(H.White || 'White')}</div><div class="big">${fmt(acc.w)}</div></div>
-        <div class="muted small center">Accuracy<br/><span class="tiny">${esc(H.Result || '')}</span></div>
-        <div class="right"><div class="muted small">${esc(H.Black || 'Black')}</div><div class="big">${fmt(acc.b)}</div></div>
+      <div class="sum-grid">
+        <span></span><span class="sum-name">${nm('w')}</span><span class="sum-name">${nm('b')}</span>
+        <span class="sum-label">Accuracy</span><span class="accbox w">${fmt(acc.w)}</span><span class="accbox b">${fmt(acc.b)}</span>
       </div>
-      <table class="counts">${CLASS_ORDER.map((k) => `<tr><td>${counts.w[k] || 0}</td><td><span class="badge sm" style="background:${CLASSES[k].color}">${CLASSES[k].sym}</span> ${CLASSES[k].label}</td><td>${counts.b[k] || 0}</td></tr>`).join('')}
-      <tr class="est"><td>${est('w')}</td><td class="muted">Est. game rating</td><td>${est('b')}</td></tr></table>
-      ${classified.opening ? `<p class="small muted center">${esc(classified.opening[0])} · ${esc(classified.opening[1])}</p>` : ''}`;
+      <div class="counts">${CLASS_ORDER.map((k) => `<div class="crow"><span class="clabel">${CLASSES[k].label}</span>
+        <span class="cnum" style="color:${(counts.w[k] || 0) ? CLASSES[k].color : ''}">${counts.w[k] || 0}</span>${classIcon(k, 'sm')}<span class="cnum" style="color:${(counts.b[k] || 0) ? CLASSES[k].color : ''}">${counts.b[k] || 0}</span></div>`).join('')}</div>
+      <div class="sum-grid est"><span class="sum-label">Game rating</span><span class="ratebox">${est('w')}</span><span class="ratebox">${est('b')}</span></div>
+      ${classified.opening ? `<div class="opening"><span class="muted">Opening</span> ${esc(classified.opening[1])}</div>` : ''}`;
   }
 
   function drawGraph() {
     const svg = $('#graph');
     const n = positions.length;
-    const W = 600, Hh = 130;
+    const W = 600, Hh = 120;
     const x = (i) => (n <= 1 ? 0 : (i / (n - 1)) * W);
     const pts = [];
     for (let i = 0; i < n; i++) {
       if (!evals[i]) break;
       pts.push([x(i), Hh - (whiteEval(evals[i], positions[i]).wp / 100) * Hh]);
     }
-    let s = `<rect width="${W}" height="${Hh}" fill="#3a3a3a"/>`;
+    let s = `<rect width="${W}" height="${Hh}" fill="#403d39"/>`;
     if (pts.length) {
       const d = `M0,${Hh} ` + pts.map((p) => `L${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ') + ` L${pts[pts.length - 1][0].toFixed(1)},${Hh} Z`;
-      s += `<path d="${d}" fill="#f0f0f0"/>`;
+      s += `<path d="${d}" fill="#fff"/>`;
     }
-    s += `<line x1="0" x2="${W}" y1="${Hh / 2}" y2="${Hh / 2}" stroke="#888" stroke-width="0.6" stroke-dasharray="4 4"/>`;
-    s += `<line x1="${x(ply)}" x2="${x(ply)}" y1="0" y2="${Hh}" stroke="#4fa3ff" stroke-width="2"/>`;
+    s += `<line x1="0" x2="${W}" y1="${Hh / 2}" y2="${Hh / 2}" stroke="#8b8987" stroke-width="1" opacity=".6"/>`;
+    const cx = x(variation ? variation.startPly : ply);
+    s += `<line x1="${cx}" x2="${cx}" y1="0" y2="${Hh}" stroke="#81b64c" stroke-width="2.5"/>`;
     classified.moves.forEach((c, i) => {
       if (!c || !['brilliant', 'great', 'miss', 'mistake', 'blunder'].includes(c.cls) || !pts[i + 1]) return;
-      s += `<circle cx="${pts[i + 1][0]}" cy="${pts[i + 1][1]}" r="4.5" fill="${CLASSES[c.cls].color}" stroke="#111" stroke-width="1"/>`;
+      s += `<circle cx="${pts[i + 1][0]}" cy="${pts[i + 1][1]}" r="5" fill="${CLASSES[c.cls].color}" stroke="#fff" stroke-width="1.5"/>`;
     });
     svg.innerHTML = s;
   }
   $('#graph').onclick = (e) => {
     const r = e.currentTarget.getBoundingClientRect();
+    exitLineQuiet();
     ply = Math.round(((e.clientX - r.left) / r.width) * (positions.length - 1));
     update();
   };
@@ -436,34 +577,40 @@ async function renderReview(id) {
   function recompute() {
     classified = classifyGame(game, evals, book);
     acc = gameAccuracy(game, evals, classified);
-    renderMoves(); renderSummary(); update();
+    renderMoves(); renderSummary();
+    if (!variation) update();
   }
 
   const go = (to) => { ply = Math.max(0, Math.min(positions.length - 1, to)); update(); };
+  const step = (d) => {
+    if (variation) { stopAuto(); return vGo(variation.idx + d); }
+    go(ply + d);
+  };
   document.querySelectorAll('[data-nav]').forEach((b) => (b.onclick = () => {
     const a = b.dataset.nav;
-    if (a === 'first') go(0); else if (a === 'prev') go(ply - 1); else if (a === 'next') go(ply + 1); else if (a === 'last') go(positions.length - 1);
-    else { orientation = orientation === 'white' ? 'black' : 'white'; update(); }
+    if (a === 'flip') { orientation = orientation === 'white' ? 'black' : 'white'; return update(); }
+    if (variation && (a === 'first' || a === 'last')) exitLineQuiet();
+    if (a === 'first') go(0); else if (a === 'prev') step(-1); else if (a === 'next') step(1); else if (a === 'last') go(positions.length - 1);
   }));
   const onKey = (e) => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-    if (e.key === 'ArrowLeft') go(ply - 1); else if (e.key === 'ArrowRight') go(ply + 1);
-    else if (e.key === 'Home') go(0); else if (e.key === 'End') go(positions.length - 1); else return;
+    if (e.key === 'ArrowLeft') step(-1); else if (e.key === 'ArrowRight') step(1);
+    else if (e.key === 'Escape' && variation) exitLine();
+    else if (e.key === 'Home') { exitLineQuiet(); go(0); } else if (e.key === 'End') { exitLineQuiet(); go(positions.length - 1); } else return;
     e.preventDefault();
   };
   document.addEventListener('keydown', onKey);
-  // swipe on board
   let sx = null;
   $('#board').addEventListener('touchstart', (e) => { sx = e.touches[0].clientX; }, { passive: true });
   $('#board').addEventListener('touchend', (e) => {
     if (sx == null) return; const dx = e.changedTouches[0].clientX - sx; sx = null;
-    if (Math.abs(dx) > 40) go(ply + (dx < 0 ? 1 : -1));
+    if (Math.abs(dx) > 40) step(dx < 0 ? 1 : -1);
   });
   $('#showEngine').onchange = (e) => { showEngine = e.target.checked; update(); };
   $('#copyPgn').onclick = async () => { try { await navigator.clipboard.writeText(rec.pgn); toast('PGN copied'); } catch { toast('Copy failed'); } };
   $('#reanalyse').onclick = () => { rec.evals = []; rec.complete = false; rec.depth = settings.depth; saveGame(rec); route(); };
 
-  cleanup = () => { alive = false; document.removeEventListener('keydown', onKey); if (engine) engine.stop(); cg.destroy(); };
+  cleanup = () => { alive = false; stopAuto(); document.removeEventListener('keydown', onKey); if (engine) engine.stop(); cg.destroy(); };
 
   recompute();
 
@@ -483,14 +630,14 @@ async function renderReview(id) {
     else {
       res = await eng.analyse(fen, { depth, multipv: 2 });
       if (!alive) return;
-      res.lines = res.lines.map((l) => ({ ...l, pv: l.pv.slice(0, 10) }));
+      res.lines = res.lines.map((l) => ({ ...l, pv: l.pv.slice(0, 12) }));
     }
     evals[i] = res;
     const doneN = evals.filter(Boolean).length;
     const el = performance.now() - t0;
     const left = todo.length - (todo.indexOf(i) + 1);
     $('#progfill').style.width = (doneN / positions.length) * 100 + '%';
-    $('#progtext').textContent = `Analysing with ${eng.name}, depth ${depth} — ${doneN}/${positions.length}` +
+    $('#progtext').textContent = `${eng.name} · depth ${depth} · ${doneN}/${positions.length}` +
       (left ? ` · ~${Math.ceil((el / (todo.indexOf(i) + 1)) * left / 1000)}s left` : '');
     recompute();
     if (performance.now() - lastSave > 2000) { lastSave = performance.now(); rec.evals = evals; rec.depth = depth; saveGame(rec); }

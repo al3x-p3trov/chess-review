@@ -2,7 +2,7 @@
 //  * makes the app installable + work offline
 //  * adds COOP/COEP headers so the page is cross-origin isolated (GitHub Pages can't set headers),
 //    which lets the multi-threaded Stockfish build use SharedArrayBuffer.
-const CACHE = 'rewind-v1';
+const CACHE = 'rewind-v2';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil((async () => {

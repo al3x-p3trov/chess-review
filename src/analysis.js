@@ -218,3 +218,23 @@ export function explain(mv, c, nextEval) {
   }
   return t.join(' ');
 }
+
+/** Coach bubble body text (the headline already says the classification). */
+export function coachBody(mv, c, nextEval) {
+  const best = c.bestSan;
+  const mateNext = nextEval?.lines?.[0]?.mate;
+  const t = {
+    book: c.opening ? `A known opening move — ${c.opening[1]}.` : 'A known opening move.',
+    brilliant: 'A strong piece sacrifice! Hard to find and it works.',
+    great: 'The only move that holds the position — well found.',
+    best: "That's the engine's top choice.",
+    excellent: best ? `Very close to best. ${best} was slightly more precise.` : 'Very close to the best move.',
+    good: best ? `Decent, but ${best} was stronger.` : 'A decent move.',
+    inaccuracy: best ? `${best} was better.` : 'There was a better move.',
+    mistake: best ? `This worsens your position. ${best} was the move.` : 'This worsens your position.',
+    miss: best ? `Your opponent slipped and ${best} would have punished it.` : 'You missed a chance to punish your opponent.',
+    blunder: best ? `This throws away a lot. ${best} was the move.` : 'This throws away a lot.',
+  }[c.cls] || '';
+  const extra = mateNext != null && mateNext > 0 && ['inaccuracy', 'mistake', 'miss', 'blunder'].includes(c.cls) ? ` It allows mate in ${mateNext}.` : '';
+  return t + extra;
+}
