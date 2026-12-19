@@ -18,10 +18,13 @@ It's a web app you can install on your phone (Add to Home Screen) and share game
 | **Any** | Paste a PGN. Links like `…/?url=<game link>` or `…/?pgn=<pgn>` also work. |
 
 ### Chess.com links
-Chess.com's public API is CORS-enabled but has no "get game by id" endpoint, and the page that does has no
-CORS headers. So Rewind looks the game up in the player's public monthly archive (last 4 months) — it asks for
-your Chess.com username once. To make *any* link work with no username, deploy the tiny proxy in
-[`worker/`](worker/) to Cloudflare (free) and paste its URL into **Settings → Link proxy URL**:
+Chess.com's game-by-id endpoint has no CORS headers, so browsers can't read it directly. Rewind sends
+Chess.com links through a tiny Cloudflare Worker ([`worker/`](worker/)), deployed at
+`https://rewind-chess-proxy.belot-server.workers.dev`, which only accepts requests from the Rewind site.
+Any Chess.com link works, no username needed. If the proxy is down, Rewind falls back to searching the
+player's public monthly archive (last 4 months) and asks for a username once.
+
+Redeploy the proxy after editing it:
 
 ```bash
 cd worker && npx wrangler deploy
@@ -66,7 +69,7 @@ Differences from Chess.com:
 
 ```bash
 npm install
-npm run dev        # http://localhost:5173
+npm run dev        # http://localhost:5173 (the proxy only allows port 5179: npm run dev -- --port 5179)
 npm run build      # -> dist/
 npm run openings   # rebuild public/openings.json from scripts/data/*.tsv
 ```

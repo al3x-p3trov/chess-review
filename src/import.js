@@ -1,6 +1,8 @@
 // Getting games in: Chess.com links, Lichess links, raw PGN, or a player's recent games.
 import { Chess, DEFAULT_POSITION } from 'chess.js';
 
+export const DEFAULT_PROXY = 'https://rewind-chess-proxy.belot-server.workers.dev';
+
 export class NeedUsername extends Error {
   constructor(msg) { super(msg || 'Enter your Chess.com username so I can find this game.'); this.needUsername = true; }
 }
@@ -66,10 +68,11 @@ async function loadChessCom(u, settings) {
   const g = chessComGameId(u);
   if (!g) throw new Error("That doesn't look like a Chess.com game link.");
 
-  // 1) Optional CORS proxy (see /worker) — works with just the link.
-  if (settings.proxy) {
+  // 1) CORS proxy (see /worker) — works with just the link. Falls back to the archive search.
+  const proxy = settings.proxy || DEFAULT_PROXY;
+  if (proxy) {
     try {
-      const r = await fetch(`${settings.proxy.replace(/\/$/, '')}/?type=${g.type}&id=${g.id}`);
+      const r = await fetch(`${proxy.replace(/\/$/, '')}/?type=${g.type}&id=${g.id}`);
       if (r.ok) return callbackToPgn(await r.json(), g);
     } catch (e) { console.warn('proxy failed', e); }
   }

@@ -120,7 +120,7 @@ function renderHome() {
       <textarea id="input" rows="3" placeholder="https://www.chess.com/game/live/…  or  1. e4 e5 2. Nf3 …">${esc(pendingInput)}</textarea>
       <div id="userAsk" class="ask" hidden>
         <label>Your Chess.com username <input id="askUser" autocomplete="username" value="${esc(settings.chesscomUser)}" placeholder="e.g. hikaru" /></label>
-        <small class="muted">Chess.com doesn't let websites read a game from just its link, so I look it up in your public game archive. Saved for next time.</small>
+        <small class="muted">Couldn't open that link directly, so I'll look it up in your public game archive. Saved for next time.</small>
       </div>
       <div class="row">
         <button id="pasteBtn" class="ghost">📋 Paste</button>
@@ -166,8 +166,8 @@ function renderHome() {
       </label>
       <label>Chess.com username <input id="setCc" value="${esc(settings.chesscomUser)}" /></label>
       <label>Lichess username <input id="setLi" value="${esc(settings.lichessUser)}" /></label>
-      <label>Link proxy URL <small class="muted">(optional, lets any Chess.com link work without a username — see README)</small>
-        <input id="setProxy" value="${esc(settings.proxy)}" placeholder="https://your-worker.workers.dev" /></label>
+      <label>Link proxy URL <small class="muted">(leave empty to use the built-in one)</small>
+        <input id="setProxy" value="${esc(settings.proxy)}" placeholder="built-in proxy" /></label>
     </section>
     <p class="foot muted">Open source · Stockfish 19 (GPLv3) · Not affiliated with Chess.com or Lichess.</p>
   </div>`;
