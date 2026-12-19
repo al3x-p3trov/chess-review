@@ -183,3 +183,14 @@ cg-container svg svg { overflow: visible; }
   .player { padding-left: 30px; min-height: 2.3em; }
   .avatar { width: 26px; height: 26px; }
 }
+
+/* review flow buttons */
+.btn-pair { display: grid; grid-template-columns: auto 1fr; gap: .55em; }
+.btn-pair .btn3d { justify-content: center; }
+.btn3d.big { justify-content: center; font-size: 1.15em; padding: .75em; }
+.btn3d:disabled { opacity: .4; cursor: default; filter: none; }
+.key-nav { display: grid; grid-template-columns: 1fr 1fr; gap: .55em; margin-top: .3em; }
+.key-nav .btn3d { justify-content: center; font-size: .88em; padding: .5em; }
+cg-board square.move-dest { background: radial-gradient(rgba(0, 0, 0, .18) 22%, transparent 0); }
+cg-board square.oc.move-dest { background: radial-gradient(transparent 72%, rgba(0, 0, 0, .18) 72%); }
+cg-board square.selected { background-color: rgba(255, 255, 51, .5); }

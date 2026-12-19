@@ -5,8 +5,9 @@ import './style.css';
 import { Chess } from 'chess.js';
 import { Engine } from './engine.js';
 import {
-  CLASSES, CLASS_ORDER, classifyGame, gameAccuracy, whiteEval, terminalEval, pvToSan, explain, coachBody, estimateRating,
+  CLASSES, CLASS_ORDER, classifyGame, gameAccuracy, whiteEval, terminalEval, pvToSan, explain, coachBody, estimateRating, winPct,
 } from './analysis.js';
+import { explainMove } from './tactics.js';
 import { parseGame, extractInput, loadFromUrl, recentChessCom, recentLichess, NeedUsername } from './import.js';
 
 const BASE = import.meta.env.BASE_URL;
@@ -306,7 +307,8 @@ async function renderReview(id) {
   </div>`;
 
   const cg = Chessground($('#board'), {
-    fen: game.startFen, orientation, viewOnly: true, coordinates: true,
+    fen: game.startFen, orientation, viewOnly: false, coordinates: true,
+    movable: { free: false, color: undefined, dests: new Map() }, draggable: { showGhost: true }, premovable: { enabled: false },
     animation: { enabled: true, duration: 180 },
     drawable: { enabled: false, visible: true },
   });
@@ -392,7 +394,119 @@ async function renderReview(id) {
   function exitLine() { stopAuto(); variation = null; update(); }
 
   // ---------- main view ----------
+  function keyPlies() {
+    const K = ['brilliant', 'great', 'inaccuracy', 'mistake', 'miss', 'blunder'];
+    return classified.moves.map((c, i) => (c && K.includes(c.cls) ? i + 1 : 0)).filter(Boolean);
+  }
+
+  function summaryLine() {
+    const cnt = (col, k) => classified.moves.filter((c, i) => c && c.cls === k && game.moves[i].color === col).length;
+    const name = (col) => (col === 'w' ? H.White : H.Black) || (col === 'w' ? 'White' : 'Black');
+    const res = H.Result === '1-0' ? 'w' : H.Result === '0-1' ? 'b' : null;
+    const parts = [];
+    if (res) {
+      const loser = res === 'w' ? 'b' : 'w';
+      const errs = cnt(loser, 'blunder') + cnt(loser, 'miss');
+      parts.push(`${name(res)} won${errs ? `, helped by ${errs} big error${errs > 1 ? 's' : ''} from ${name(loser)}` : ''}.`);
+    } else if (H.Result === '1/2-1/2') parts.push('The game ended in a draw.');
+    const bw = cnt('w', 'blunder'), bb = cnt('b', 'blunder');
+    if (bw + bb) parts.push(`There ${bw + bb === 1 ? 'was 1 blunder' : `were ${bw + bb} blunders`} in this game — let's find them.`);
+    else parts.push('No blunders — a clean game!');
+    return parts.join(' ');
+  }
+
+  // ---------- retry: find the better move yourself ----------
+  let retry = null; // { ply, fen, color, tries, state: 'try'|'wrong'|'right'|'checking', msg }
+  function startRetry() {
+    stopAuto(); variation = null;
+    const mvR = game.moves[ply - 1];
+    retry = { ply, fen: mvR.before, color: mvR.color, tries: 0, state: 'try', msg: '' };
+    update();
+  }
+  function endRetry() {
+    retry = null;
+    cg.set({ movable: { color: undefined, dests: new Map() } });
+    update();
+  }
+  function retryDests(fen) {
+    const ch = new Chess(fen), d = new Map();
+    for (const m of ch.moves({ verbose: true })) { if (!d.has(m.from)) d.set(m.from, []); d.get(m.from).push(m.to); }
+    return d;
+  }
+  async function onRetryMove(orig, dest) {
+    if (!retry || retry.state === 'checking') return;
+    const ch = new Chess(retry.fen);
+    const p = ch.get(orig);
+    const promo = p && p.type === 'p' && (dest[1] === '8' || dest[1] === '1') ? 'q' : undefined;
+    const m = ch.move({ from: orig, to: dest, promotion: promo });
+    if (!m) return;
+    retry.tries++;
+    const uci = orig + dest + (promo || '');
+    const c = classified.moves[retry.ply - 1];
+    const evB = evals[retry.ply - 1];
+    const bestWp = evB?.lines?.[0] ? winPct(evB.lines[0].cp, evB.lines[0].mate) : 50;
+    let ok = uci === c.bestUci, label = ok ? 'best' : null;
+    if (!ok && evB?.lines?.[1]?.pv[0] === uci && bestWp - winPct(evB.lines[1].cp, evB.lines[1].mate) < 2) { ok = true; label = 'excellent'; }
+    if (!ok) {
+      retry.state = 'checking'; retry.msg = `Checking ${m.san}…`; update();
+      cg.set({ fen: ch.fen(), lastMove: [orig, dest], movable: { color: undefined } });
+      const res = await getEngine().analyse(ch.fen(), { depth: 12, multipv: 1 });
+      if (!retry) return;
+      const l = res.lines[0];
+      const wpAfter = ch.isCheckmate() ? 100 : l ? 100 - winPct(l.cp, l.mate) : 50;
+      const loss = Math.max(0, bestWp - wpAfter) / 100;
+      ok = loss < 0.02; label = ok ? 'excellent' : loss < 0.05 ? 'good' : loss < 0.1 ? 'inaccuracy' : loss < 0.2 ? 'mistake' : 'blunder';
+      if (!ok && loss < 0.05) { ok = true; }
+    }
+    if (ok) {
+      retry.state = 'right';
+      retry.msg = label === 'best' ? `Correct! ${m.san} is the best move.` : `${m.san} works too — ${CLASSES[label].label.toLowerCase()}!`;
+      retry.label = label; retry.fenShown = ch.fen(); retry.last = [orig, dest];
+    } else {
+      retry.state = 'wrong';
+      retry.msg = `${m.san} isn't it (${CLASSES[label].label.toLowerCase()}). Try again!`;
+      retry.label = label;
+    }
+    update();
+    if (!ok) setTimeout(() => { if (retry && retry.state === 'wrong') { retry.state = 'try'; update(); } }, 1100);
+  }
+  function updateRetry() {
+    const r = retry;
+    const turn = r.color === 'w' ? 'white' : 'black';
+    const shapes = [];
+    if (r.hint) { const u = classified.moves[r.ply - 1].bestUci; shapes.push({ orig: u.slice(0, 2), brush: 'green' }); }
+    if (r.state === 'right') {
+      cg.set({ fen: r.fenShown, lastMove: r.last, movable: { color: undefined, dests: new Map() }, turnColor: turn === 'white' ? 'black' : 'white', drawable: { autoShapes: [] } });
+    } else if (r.state === 'checking' || r.state === 'wrong') {
+      cg.set({ movable: { color: undefined, dests: new Map() }, drawable: { autoShapes: [] } });
+    } else {
+      cg.set({
+        fen: r.fen, turnColor: turn, lastMove: undefined, check: false,
+        movable: { free: false, color: turn, dests: retryDests(r.fen), showDests: true, events: { after: onRetryMove } },
+        drawable: { autoShapes: shapes },
+      });
+    }
+    $('.board').dataset.cls = r.state === 'right' ? (r.label || 'best') : r.state === 'wrong' ? 'blunder' : '';
+    setEvalBar(evals[r.ply - 1] ? whiteEval(evals[r.ply - 1], r.fen) : null);
+    const who = r.color === 'w' ? 'White' : 'Black';
+    const head = r.state === 'right' ? `${classIcon(r.label || 'best')} <b>${esc(r.msg)}</b>`
+      : r.state === 'wrong' ? `${classIcon(r.label || 'mistake')} <b>${esc(r.msg)}</b>`
+      : r.state === 'checking' ? `<b>${esc(r.msg)}</b>` : `<b>Find a better move for ${who}</b>`;
+    const body = r.state === 'try' ? `<p>Make a move on the board.${r.tries ? ` Attempts: ${r.tries}.` : ''}</p>` : '';
+    $('#coach').innerHTML = bubble(r.state === 'right' ? 'best' : null, head, body) + `<div class="line-actions">
+      ${r.state === 'right'
+        ? `<button class="btn3d green" id="rBest">▶ Play best line</button><button class="btn3d gray" id="rExit">Continue review</button>`
+        : `<div class="btn-pair"><button class="btn3d gray" id="rHint" ${r.hint ? 'disabled' : ''}>💡 Hint</button><button class="btn3d gray" id="rShow">Show move</button></div>
+           <button class="btn3d gray" id="rExit">✕ Cancel</button>`}</div>`;
+    $('#rExit').onclick = endRetry;
+    $('#rHint') && ($('#rHint').onclick = () => { retry.hint = true; update(); });
+    $('#rShow') && ($('#rShow').onclick = () => { const p = retry.ply; retry = null; cg.set({ movable: { color: undefined, dests: new Map() } }); ply = p; startLine('best'); });
+    $('#rBest') && ($('#rBest').onclick = () => { const p = retry.ply; retry = null; cg.set({ movable: { color: undefined, dests: new Map() } }); ply = p; startLine('best'); });
+    drawGraph();
+  }
+
   function update() {
+    if (retry) return updateRetry();
     if (variation) return updateVariation();
     const fen = positions[ply];
     const mv = game.moves[ply - 1];
@@ -421,32 +535,49 @@ async function renderReview(id) {
 
     // coach bubble
     let html;
+    const keys = keyPlies();
     if (!mv) {
       const op = classified.opening;
       const done = evals.every(Boolean);
+      const sumLine = done ? summaryLine() : '';
       html = bubble(null, `<b>${done ? "Let's review this game!" : 'Analysing your game…'}</b>`,
-        `<p>${op ? `Opening: <b>${esc(op[1])}</b>` : 'Step through the moves with ▶ or the arrow keys.'}</p>`);
+        `<p>${esc(sumLine)}</p>${op ? `<p class="muted small">Opening: ${esc(op[1])}</p>` : ''}`);
+      html += `<div class="line-actions"><button class="btn3d green big" id="startReview">Start Review</button>
+        ${keys.length ? `<button class="btn3d gray" id="nextKey">Jump to first key move ▸</button>` : ''}</div>`;
     } else if (!c) {
       html = bubble(null, `<b>${moveNum(ply - 1)} ${esc(mv.san)}</b>`, '<p class="muted">Analysing…</p>');
     } else {
       const K = CLASSES[c.cls];
       const bestPreview = notBest && c.bestLine?.length ? pvToSan(mv.before, c.bestLine, 5).join(' ') : '';
       const nowPreview = ev?.lines?.[0] ? pvToSan(fen, ev.lines[0].pv, 5).join(' ') : '';
+      let sentences = [];
+      try { sentences = explainMove(mv, c, evals[ply - 1], ev, game.moves[ply - 2]); } catch (e) { console.warn(e); }
+      if (!sentences.length) sentences = [coachBody(mv, c, ev)];
       html = bubble(c.cls, `${classIcon(c.cls)} <b>${esc(mv.san)}</b> <span style="color:${K.color}">${HEADLINE[c.cls]}</span>`,
-        `<p>${esc(coachBody(mv, c, ev))}</p>`,
+        sentences.map((s) => `<p>${esc(s)}</p>`).join(''),
         evalText(we));
       if (notBest) {
         html += `<div class="line-actions">
-          <button class="btn3d green" id="playBest" title="Play the move you should have played">▶ Best line <span class="pv">${esc(bestPreview)}</span></button>
-          ${nowPreview ? `<button class="btn3d gray" id="playNow" title="See how the position plays out now">▶ Engine now <span class="pv">${esc(nowPreview)}</span></button>` : ''}
+          <div class="btn-pair"><button class="btn3d green" id="retry" title="Try to find the better move yourself">↻ Retry</button>
+          <button class="btn3d gray" id="playBest" title="Play the move you should have played">▶ Best <span class="pv">${esc(bestPreview)}</span></button></div>
+          ${nowPreview ? `<button class="btn3d gray" id="playNow" title="See how your opponent can punish it">▶ Engine now <span class="pv">${esc(nowPreview)}</span></button>` : ''}
         </div>`;
       } else if (nowPreview && c.cls !== 'book') {
         html += `<div class="line-actions"><button class="btn3d gray" id="playNow">▶ Engine line <span class="pv">${esc(nowPreview)}</span></button></div>`;
+      }
+      if (keys.length) {
+        const prevK = [...keys].reverse().find((k) => k < ply), nextK = keys.find((k) => k > ply);
+        html += `<div class="key-nav"><button class="btn3d gray" id="prevKey" ${prevK ? '' : 'disabled'}>◂ Key move</button>
+          <button class="btn3d gray" id="nextKey" ${nextK ? '' : 'disabled'}>Key move ▸</button></div>`;
       }
     }
     $('#coach').innerHTML = html;
     $('#playBest') && ($('#playBest').onclick = () => startLine('best'));
     $('#playNow') && ($('#playNow').onclick = () => startLine('now'));
+    $('#retry') && ($('#retry').onclick = startRetry);
+    $('#startReview') && ($('#startReview').onclick = () => go(1));
+    $('#nextKey') && ($('#nextKey').onclick = () => { const k = keys.find((x) => x > ply); if (k) go(k); });
+    $('#prevKey') && ($('#prevKey').onclick = () => { const k = [...keys].reverse().find((x) => x < ply); if (k) go(k); });
 
     document.querySelectorAll('#moves .mv').forEach((el) => el.classList.toggle('cur', +el.dataset.ply === ply));
     const cur = $('#moves .mv.cur'), box = $('#moves');
@@ -523,7 +654,8 @@ async function renderReview(id) {
     $('#moves').innerHTML = h;
     $('#moves').querySelectorAll('.mv').forEach((el) => (el.onclick = () => { exitLineQuiet(); ply = +el.dataset.ply; update(); }));
   }
-  const exitLineQuiet = () => { stopAuto(); variation = null; };
+  const clearRetry = () => { if (retry) { retry = null; cg.set({ movable: { color: undefined, dests: new Map() } }); } };
+  const exitLineQuiet = () => { stopAuto(); variation = null; clearRetry(); };
 
   function renderSummary() {
     const counts = { w: {}, b: {} };
@@ -581,8 +713,9 @@ async function renderReview(id) {
     if (!variation) update();
   }
 
-  const go = (to) => { ply = Math.max(0, Math.min(positions.length - 1, to)); update(); };
+  const go = (to) => { clearRetry(); ply = Math.max(0, Math.min(positions.length - 1, to)); update(); };
   const step = (d) => {
+    if (retry) { clearRetry(); return update(); }
     if (variation) { stopAuto(); return vGo(variation.idx + d); }
     go(ply + d);
   };
@@ -595,6 +728,7 @@ async function renderReview(id) {
   const onKey = (e) => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
     if (e.key === 'ArrowLeft') step(-1); else if (e.key === 'ArrowRight') step(1);
+    else if (e.key === 'Escape' && retry) endRetry();
     else if (e.key === 'Escape' && variation) exitLine();
     else if (e.key === 'Home') { exitLineQuiet(); go(0); } else if (e.key === 'End') { exitLineQuiet(); go(positions.length - 1); } else return;
     e.preventDefault();
@@ -603,7 +737,7 @@ async function renderReview(id) {
   let sx = null;
   $('#board').addEventListener('touchstart', (e) => { sx = e.touches[0].clientX; }, { passive: true });
   $('#board').addEventListener('touchend', (e) => {
-    if (sx == null) return; const dx = e.changedTouches[0].clientX - sx; sx = null;
+    if (sx == null || retry) { sx = null; return; } const dx = e.changedTouches[0].clientX - sx; sx = null;
     if (Math.abs(dx) > 40) step(dx < 0 ? 1 : -1);
   });
   $('#showEngine').onchange = (e) => { showEngine = e.target.checked; update(); };
