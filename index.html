@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Rewind — free chess game review</title>
+  <meta name="description" content="Free, unlimited chess game review in your browser with Stockfish 19. Share a Chess.com or Lichess game link and get move classifications, accuracy and an eval graph." />
+  <meta name="theme-color" content="#16181d" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Rewind" />
+</head>
+<body>
+  <header class="top">
+    <a href="#/" class="brand"><img src="icon.svg" alt="" width="28" height="28" /> Rewind</a>
+    <span class="engine-tag" id="engineTag"></span>
+  </header>
+  <main id="app"></main>
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

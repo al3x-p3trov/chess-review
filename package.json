@@ -1,0 +1,25 @@
+{
+  "name": "rewind-chess-review",
+  "version": "1.0.0",
+  "description": "Free unlimited chess game review with Stockfish 19 in the browser",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "openings": "node scripts/build-openings.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "dependencies": {
+    "chess.js": "^1.4.0",
+    "chessground": "^9.2.1",
+    "stockfish": "^19.0.2"
+  },
+  "devDependencies": {
+    "sharp": "^0.35.6",
+    "vite": "^8.4.4"
+  },
+  "private": true
+}
