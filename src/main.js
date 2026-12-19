@@ -7,8 +7,11 @@ import { Engine } from './engine.js';
 import {
   CLASSES, CLASS_ORDER, classifyGame, gameAccuracy, whiteEval, terminalEval, pvToSan, uciToSan, estimateRating, winPct,
 } from './analysis.js';
-import { explainMove } from './tactics.js';
+import { explainMove, lineIdea } from './tactics.js';
 import { coachLine, persp, isForced } from './coach.js';
+import { renderTrainer } from './trainer.js';
+import { renderStats } from './stats.js';
+import { buildReport, grade, skillsInGame, claimSkills } from './report.js';
 import { parseGame, extractInput, loadFromUrl, recentChessCom, recentLichess, NeedUsername } from './import.js';
 
 const BASE = import.meta.env.BASE_URL;
@@ -65,9 +68,13 @@ let cleanup = null;
 function route() {
   if (cleanup) { cleanup(); cleanup = null; }
   const h = location.hash.replace(/^#\/?/, '');
-  const [page, id] = h.split('/');
-  if (page === 'review' && id) renderReview(id);
+  const [page, id, ...rest] = h.split('/');
+  const ctx = { $, esc, toast, BASE, loadGames, parseGame, settings, openingsMap: getOpenings, classIcon };
+  if (page === 'review' && id) renderReview(id, +rest[0] || 0);
+  else if (page === 'learn') renderTrainer($('#app'), ctx, [id, ...rest].filter(Boolean)).then((c) => { cleanup = c; });
+  else if (page === 'stats') renderStats($('#app'), ctx).then((c) => { cleanup = c; });
   else renderHome();
+  document.querySelectorAll('.topnav a').forEach((a) => a.classList.toggle('on', a.dataset.page === (page || 'home')));
 }
 window.addEventListener('hashchange', route);
 
@@ -127,6 +134,11 @@ function renderHome() {
         <button id="pasteBtn" class="ghost">📋 Paste</button>
         <button id="goBtn" class="primary">Review game</button>
       </div>
+    </section>
+
+    <section class="card quick">
+      <a class="qlink" href="#/learn"><span>🎓</span><b>Openings trainer</b><small class="muted">Learn the lines you play</small></a>
+      <a class="qlink" href="#/stats"><span>📊</span><b>Your stats</b><small class="muted">Trends, weaknesses, skills</small></a>
     </section>
 
     <section class="card">
@@ -237,20 +249,32 @@ async function loadRecent() {
 }
 
 // ---------------- review ----------------
-const HEADLINE = { brilliant: 'is brilliant', great: 'is a great move', best: 'is best', excellent: 'is excellent', good: 'is good', book: 'is a book move', inaccuracy: 'is an inaccuracy', mistake: 'is a mistake', miss: 'is a miss', blunder: 'is a blunder', forced: 'is forced' };
+const HEADLINE = { brilliant: 'is brilliant', great: 'is a great move', tricky: 'is tricky', best: 'is best', excellent: 'is excellent', good: 'is good', book: 'is a book move', inaccuracy: 'is an inaccuracy', mistake: 'is a mistake', miss: 'is a miss', blunder: 'is a blunder', forced: 'is forced' };
 const BAD = ['inaccuracy', 'mistake', 'miss', 'blunder'];
-const KEY = ['brilliant', 'great', 'miss', 'mistake', 'blunder'];
+const KEY = ['brilliant', 'great', 'tricky', 'miss', 'mistake', 'blunder'];
 
+// White glyphs drawn inside the coloured class badges (emoji don't read well on a coloured disc)
+const GLYPH_SVG = {
+  excellent: 'M2 21h4V9H2v12zm20-11c0-1.1-.9-2-2-2h-6.3l1-4.6v-.3c0-.4-.2-.8-.4-1.1L13.2 1 6.6 7.6C6.2 8 6 8.5 6 9v10c0 1.1.9 2 2 2h9c.8 0 1.5-.5 1.8-1.2l3-7.1c.1-.2.2-.5.2-.7v-2z',
+  book: 'M21 5c-1.1-.35-2.3-.5-3.5-.5-1.95 0-4.05.4-5.5 1.5-1.45-1.1-3.55-1.5-5.5-1.5S2.45 4.9 1 6v14.65c0 .25.25.5.5.5.1 0 .15-.05.25-.05C3.1 20.45 5.05 20 6.5 20c1.95 0 4.05.4 5.5 1.5 1.35-.85 3.8-1.5 5.5-1.5 1.65 0 3.35.3 4.75 1.05.1.05.15.05.25.05.25 0 .5-.25.5-.5V6c-.6-.45-1.25-.75-2-1z',
+  best: 'M12 2.2l2.9 6.6 7.1.6-5.4 4.7 1.6 7-6.2-3.7-6.2 3.7 1.6-7L2 9.4l7.1-.6z',
+  miss: 'M18.3 5.7L12 12l6.3 6.3-1.4 1.4L10.6 13.4 4.3 19.7 2.9 18.3 9.2 12 2.9 5.7 4.3 4.3l6.3 6.3 6.3-6.3z',
+};
+const SPECIAL = ['brilliant', 'great', 'tricky'];
 function classIcon(cls, size = 'md') {
   const K = CLASSES[cls];
-  return `<span class="cicon ${size}" style="background:${K.color}" title="${K.label}">${K.sym}</span>`;
+  const g = GLYPH_SVG[cls] ? `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${GLYPH_SVG[cls]}"/></svg>` : K.sym;
+  return `<span class="cicon ${size} k-${cls} ${SPECIAL.includes(cls) ? 'special' : ''}" style="--c:${K.color}" title="${K.label}">${g}</span>`;
 }
 
 function boardBadge(cls) {
   // drawn in a 100x100 box whose origin is the square's top-left corner (overflow visible via CSS)
   const K = CLASSES[cls];
-  return `<g class="cbadge"><circle cx="84" cy="16" r="17" fill="${K.color}" stroke="#fff" stroke-width="3"/>` +
-    `<text x="84" y="16" text-anchor="middle" dominant-baseline="central" font-size="${K.sym.length > 1 && /[!?]/.test(K.sym) ? 17 : 18}" font-weight="800" fill="#fff" font-family="system-ui,sans-serif">${K.sym}</text></g>`;
+  const glyph = GLYPH_SVG[cls]
+    ? `<g transform="translate(73 5) scale(.92)" fill="#fff"><path d="${GLYPH_SVG[cls]}"/></g>`
+    : `<text x="84" y="16.5" text-anchor="middle" dominant-baseline="central" font-size="${K.sym.length > 1 ? 16 : 19}" font-weight="900" fill="#fff" stroke="rgba(0,0,0,.18)" stroke-width=".6" font-family="system-ui,sans-serif">${K.sym}</text>`;
+  return `<g class="cbadge ${SPECIAL.includes(cls) ? 'special' : ''}"><defs><radialGradient id="bg-${cls}" cx="40%" cy="30%" r="75%"><stop offset="0" stop-color="#fff" stop-opacity=".45"/><stop offset=".55" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".18"/></radialGradient></defs>` +
+    `<circle cx="84" cy="16" r="17.5" fill="${K.color}" stroke="#fff" stroke-width="2.5"/><circle cx="84" cy="16" r="17.5" fill="url(#bg-${cls})"/>${glyph}</g>`;
 }
 
 const PIECE_GLYPH = { p: '♟', n: '♞', b: '♝', r: '♜', q: '♛' };
@@ -288,7 +312,7 @@ function classifyOne(m, evB, evA) {
   return { cls, isBest, loss, bestUci, bestSan: bestUci ? uciToSan(m.before, bestUci) : null, bestLine: l0?.pv || [], before: bestWp, after: wpAfter };
 }
 
-async function renderReview(id) {
+async function renderReview(id, startPly = 0) {
   const rec = getGame(id);
   if (!rec) { location.hash = '#/'; return; }
   const game = parseGame(rec.pgn);
@@ -302,6 +326,7 @@ async function renderReview(id) {
 
   const me = [settings.chesscomUser, settings.lichessUser].filter(Boolean).map((s) => s.toLowerCase());
   let orientation = me.includes((H.Black || '').toLowerCase()) ? 'black' : 'white';
+  const ratings = { w: +H.WhiteElo || undefined, b: +H.BlackElo || undefined };
   const userColor = me.includes((H.White || '').toLowerCase()) ? 'w' : me.includes((H.Black || '').toLowerCase()) ? 'b' : null; // null = we don't know who you are
   let ply = 0;
   let classified = { moves: [] };
@@ -667,6 +692,8 @@ async function renderReview(id) {
     const shapes = [];
     if (notBest && c.bestUci && !explainOn) shapes.push({ orig: c.bestUci.slice(0, 2), dest: c.bestUci.slice(2, 4), brush: 'green' });
     if (explainOn && tac.shapes) shapes.push(...tac.shapes);
+    const nextBest = !n.main && evA?.lines?.[0]?.pv?.[0] && !new Chess(fen).isGameOver() ? evA.lines[0] : null;
+    if (nextBest && !explainOn) { const u = nextBest.pv[0]; shapes.push({ orig: u.slice(0, 2), dest: u.slice(2, 4), brush: 'blue' }); }
     if (showEngine && evA?.lines?.[0]?.pv[0]) { const u = evA.lines[0].pv[0]; shapes.push({ orig: u.slice(0, 2), dest: u.slice(2, 4), brush: 'paleBlue' }); }
     if (mv && c) shapes.push({ orig: mv.to, customSvg: { html: boardBadge(forced ? 'best' : c.cls) } });
     const ch = new Chess(fen);
@@ -689,11 +716,13 @@ async function renderReview(id) {
     let html = '';
     const done = evals.every(Boolean);
     if (view === 'highlights') html = highlightsHtml();
+    else if (view === 'report') html = reportHtml();
     else if (!mv) {
       const op = classified.opening;
       html = bubble(`<b>${done ? "Let's review this game!" : 'Analysing your game…'}</b>`,
         `<p class="say">${esc(done ? summaryLine() : 'This takes a minute — you can start stepping through the moves already.')}</p>${op ? `<p class="muted small">Opening: ${esc(op[1])}</p>` : ''}`);
-      html += `<div class="actions"><button class="btn3d gray" id="hlBtn" ${done ? '' : 'disabled'}>★ Highlights</button><button class="btn3d green grow" id="nextBtn">→ Start Review</button></div>`;
+      html += `<div class="actions"><button class="btn3d gray" id="hlBtn" ${done ? '' : 'disabled'}>★ Highlights</button><button class="btn3d gray" id="repBtn" ${done ? '' : 'disabled'}>📋 Report</button><button class="btn3d green grow" id="nextBtn">→ Start Review</button></div>`;
+      if (op) html += `<div class="actions"><button class="btn3d gray grow" id="learnBtn">🎓 Learn This Line — ${esc(op[1].split(':')[0])}</button></div>`;
     } else if (!c) {
       html = bubble(`<b>${esc(moveLabel(mv.before, mv.san))}</b>`, '<p class="muted">Analysing…</p>');
       html += `<div class="actions"><button class="btn3d green grow" id="nextBtn">→ Next</button></div>`;
@@ -702,6 +731,9 @@ async function renderReview(id) {
       const K = CLASSES[c.cls];
       const line = coachLine(mv, c, { isUser, prevMv: n.prevMv, seed: (cur ? cur.i + 7 * cur.v : ply), sentences, opening: classified.opening?.[1] });
       const extra = sentences.filter((s) => s !== line);
+      // why the engine's line works (for Best/threat lines, and for the move you should have played)
+      if (!n.main && ['best', 'great', 'brilliant', 'excellent'].includes(c.cls) && n.evB?.lines?.[0]?.pv) { const idea = lineIdea(mv.before, n.evB.lines[0].pv); if (idea && !extra.includes(idea)) extra.push(idea); }
+      if (BAD.includes(c.cls) && c.bestLine?.length) { const idea = lineIdea(mv.before, c.bestLine); if (idea) { const k = extra.findIndex((x) => /was the better move/.test(x)); const t = `Better was ${c.bestSan}. ${idea}`; if (k >= 0) extra[k] = t; else extra.push(t); } }
       const canExplain = !ch.isCheckmate() && extra.length > 0 || (tac.shapes && tac.shapes.length > 0) || (tac.hl && tac.hl.size > 0);
       const evTxt = evalText(we);
       let body = `<p class="say">${esc(line)}</p>`;
@@ -709,6 +741,9 @@ async function renderReview(id) {
         body += extra.map((s) => `<p class="exp">${esc(s)}</p>`).join('');
         if (BAD.includes(c.cls) && evA?.lines?.[0]?.pv?.length) body += `<button class="linkbtn" id="threatBtn">▶ Show how it's punished: ${esc(pvToSan(fen, evA.lines[0].pv, 4).join(' '))}</button>`;
       }
+      if (!n.main && nextBest) body += `<p class="nextbest">Best now: <b>${esc(uciToSan(fen, nextBest.pv[0]))}</b> <span class="muted">(${esc(evalText(whiteEval(evA, fen)))})</span> <button class="linkbtn" id="nextBestBtn">show line</button></p>`;
+      if (n.main && c.cls === 'book' && classified.moves[ply] && classified.moves[ply].cls !== 'book') body += `<p class="muted small">Opening: ${esc(classified.opening?.[1] || '')}</p><button class="linkbtn" id="learnBtn">🎓 Learn This Line</button>`;
+      if (skillHere(n)) body += `<p class="skill-pop">${skillHere(n)}</p>`;
       if (!n.main) body += `<p class="muted small">Variation · <button class="linkbtn" id="backMain">back to the game</button></p>`;
       html = bubble(`${classIcon(forced ? 'best' : c.cls)} <b>${esc(mv.san)}</b> <span style="color:${K.color}">${HEADLINE[cls]}</span>`, body, evTxt, c.cls);
       const great = ['great', 'brilliant'].includes(c.cls);
@@ -717,7 +752,7 @@ async function renderReview(id) {
       const retryB = BAD.includes(c.cls) ? `<button class="btn3d gray icon" id="retryBtn" title="Retry — find the better move yourself">↻</button>` : '';
       const gameOver = ch.isGameOver();
       if ((isEnd || gameOver) && n.main) {
-        html += `<div class="actions">${ex}<button class="btn3d green grow" id="shareBtn">⤴ Share</button><button class="btn3d gray grow" id="newBtn">＋ New review</button></div>`;
+        html += `<div class="actions">${ex}<button class="btn3d gray" id="repBtn">📋 Report</button><button class="btn3d green grow" id="shareBtn">⤴ Share</button><button class="btn3d gray grow" id="newBtn">＋ New review</button></div>`;
       } else {
         const nextCls = BAD.includes(c.cls) ? 'gray' : 'green';
         html += `<div class="actions">${ex}${best}${great ? `<button class="btn3d gray" id="shareBtn">⤴ Share</button>` : ''}<button class="btn3d ${nextCls} grow" id="nextBtn">→ Next</button>${retryB}</div>`;
@@ -731,6 +766,10 @@ async function renderReview(id) {
     on('threatBtn', () => { stopAuto(); insertLine(evA.lines[0].pv, fen, 'threat'); });
     on('retryBtn', startRetry);
     on('backMain', () => go(vars[cur.v].returnPly));
+    on('nextBestBtn', () => { stopAuto(); insertLine(evA.lines[0].pv, fen, 'best'); });
+    on('learnBtn', () => { location.hash = '#/learn/g/' + id; });
+    on('repBtn', () => { stopAuto(); view = 'report'; update(); });
+    bindReport();
     on('shareBtn', shareReview);
     on('newBtn', () => { location.hash = '#/'; });
     on('hlBtn', () => { view = 'highlights'; update(); });
@@ -749,6 +788,50 @@ async function renderReview(id) {
     drawGraph();
   }
 
+  // ---------- report: report card, takeaways, skills ----------
+  let repColor = null, earnedCache = null, claimed = null;
+  const earned = () => {
+    if (!userColor || !evals.every(Boolean)) return [];
+    if (!earnedCache) earnedCache = skillsInGame(game, classified, userColor);
+    return earnedCache;
+  };
+  function skillHere(n) {
+    if (!n.main || !n.mv) return '';
+    const e = earned().filter((x) => x.ply === ply);
+    return e.map((x) => `+1 ${x.skill.icon} ${esc(x.skill.cat)} · ${esc(x.skill.name)}`).join('<br>');
+  }
+  function claimIfDone() {
+    if (claimed || !userColor || !evals.every(Boolean)) return;
+    claimed = claimSkills(id, earned());
+    if (claimed.mastered.length) toast(`🎉 Skill mastered: ${claimed.mastered.map((s) => s.name).join(', ')}`, 5000);
+  }
+  function reportHtml() {
+    const col = repColor || userColor || (orientation === 'white' ? 'w' : 'b');
+    const R = buildReport(game, evals, classified, col, ratings);
+    const name = (c) => esc((c === 'w' ? H.White : H.Black) || (c === 'w' ? 'White' : 'Black'));
+    const you = userColor === col;
+    const cell = (label, v) => { const g = grade(v); return `<div class="rc-cell ${g ? g[2] : 'na'}"><span class="rc-label">${label}</span><b>${v == null ? '–' : v.toFixed(0)}</b><span class="rc-grade">${g ? g[1] : 'Not reached'}</span></div>`; };
+    const sk = col === userColor ? earned() : skillsInGame(game, classified, col);
+    const bySkill = {}; sk.forEach((x) => { bySkill[x.skill.id] = bySkill[x.skill.id] || { s: x.skill, n: 0 }; bySkill[x.skill.id].n++; });
+    return `<div class="hl-view rep"><div class="hl-head"><b>📋 Report</b>
+      <span class="seg-wrap"><button class="seg ${col === 'w' ? 'on' : ''}" data-rc="w">${name('w')}</button><button class="seg ${col === 'b' ? 'on' : ''}" data-rc="b">${name('b')}</button></span>
+      <button class="btn3d gray icon" id="hlClose" title="Close">✕</button></div>
+      <div class="hl-list">
+        <div class="rc-grid">${cell('Openings', R.card.openings)}${cell('Tactics', R.card.tactics)}${cell('Strategy', R.card.strategy)}${cell('Endgame', R.card.endgame)}</div>
+        ${R.takeaways.length ? `<h4>${you ? 'What you could have done better' : 'Where it went wrong'}</h4>${R.takeaways.map((t) => `<div class="tk">${classIcon(t.cls, 'sm')}<div><b>${esc(moveLabel(t.fen, t.san))}</b> <span class="muted">${esc(persp(t.text, you || !userColor))}</span>${t.better ? ` <span class="tk-better">Better: <b>${esc(t.better)}</b></span>` : ''}
+          <div class="tk-act"><button class="linkbtn" data-go="${t.ply}">See it</button>${you || !userColor ? `<button class="linkbtn" data-retry="${t.ply}">↻ Retry</button>` : ''}</div></div></div>`).join('')}` : '<p class="muted">No real mistakes — well played!</p>'}
+        ${R.focus ? `<div class="focus"><b>🎯 Focus: ${esc(R.focus.label)}</b><p>${esc(R.focus.tip)}</p></div>` : ''}
+        ${R.strengths.length ? `<h4>Strengths</h4><ul class="strengths">${R.strengths.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+        ${Object.keys(bySkill).length ? `<h4>Skills shown ${col === userColor ? `<span class="muted small">+${sk.length} points</span>` : ''}</h4><div class="sk-chips">${Object.values(bySkill).map((x) => `<span class="sk-chip" title="${esc(x.s.desc)}">${x.s.icon} ${esc(x.s.name)} <b>+${x.n}</b></span>`).join('')}</div>` : ''}
+        <div class="actions">${classified.opening ? '<button class="btn3d gray grow" id="learnBtn">🎓 Learn This Line</button>' : ''}<a class="btn3d gray grow" href="#/stats">📊 All your stats</a></div>
+      </div></div>`;
+  }
+  function bindReport() {
+    document.querySelectorAll('[data-rc]').forEach((b) => (b.onclick = () => { repColor = b.dataset.rc; update(); }));
+    document.querySelectorAll('[data-go]').forEach((b) => (b.onclick = () => go(+b.dataset.go)));
+    document.querySelectorAll('[data-retry]').forEach((b) => (b.onclick = () => { go(+b.dataset.retry); startRetry(); }));
+  }
+
   // ---------- highlights ----------
   function highlightsHtml() {
     const keys = keyPlies();
@@ -764,7 +847,7 @@ async function renderReview(id) {
       return `<button class="hl-card" data-hl="${p}">${classIcon(c.cls, 'sm')}<span class="hl-txt"><b>${esc(moveLabel(mv.before, mv.san))}</b> <span style="color:${CLASSES[c.cls].color}">${HEADLINE[c.cls]}</span>
         <span class="muted">${esc(line)}</span></span>${userColor ? `<span class="who ${isUser ? 'me' : ''}">${isUser ? 'You' : 'Opp'}</span>` : ''}</button>`;
     }).join('');
-    return `<div class="hl-view"><div class="hl-head"><b>★ Highlights</b><span class="muted small">${keys.length} key moment${keys.length === 1 ? '' : 's'}</span>
+    return `<div class="hl-view"><div class="hl-head"><b>★ Highlights</b><span class="muted small">${keys.length} key moment${keys.length === 1 ? '' : 's'}${earned().length ? ` · <span class="skill-pts">+${earned().length} skill pts</span>` : ''}</span>
       <button class="btn3d green" id="hlPlay">⏵ Play</button><button class="btn3d gray icon" id="hlClose" title="Close">✕</button></div>
       <div class="hl-list">${cards || '<p class="muted">No big moments — a clean game.</p>'}</div></div>`;
   }
@@ -809,7 +892,7 @@ async function renderReview(id) {
     }
     if (H.Result && H.Result !== '*') {
       h += `<div class="mresult"><b>${esc(H.Result)}</b>${H.Termination ? ` <span class="muted small">${esc(H.Termination)}</span>` : ''}</div>
-        <div class="actions end"><button class="btn3d gray grow" id="hlBtn2">★ Highlights</button><button class="btn3d gray grow" id="newBtn2">＋ New review</button></div>`;
+        <div class="actions end"><button class="btn3d gray grow" id="hlBtn2">★ Highlights</button><button class="btn3d gray grow" id="repBtn2">📋 Report</button><button class="btn3d gray grow" id="newBtn2">＋ New review</button></div>`;
     }
     $('#moves').innerHTML = h;
     $('#moves').querySelectorAll('.mv').forEach((el) => (el.onclick = () => {
@@ -824,6 +907,7 @@ async function renderReview(id) {
       renderMoves(); update();
     }));
     const hb = $('#hlBtn2'); if (hb) hb.onclick = () => { stopAuto(); view = 'highlights'; update(); $('#coach').scrollIntoView({ block: 'nearest' }); };
+    const rb = $('#repBtn2'); if (rb) rb.onclick = () => { stopAuto(); view = 'report'; update(); $('#coach').scrollIntoView({ block: 'nearest' }); };
     const nb = $('#newBtn2'); if (nb) nb.onclick = () => { location.hash = '#/'; };
   }
 
@@ -832,7 +916,11 @@ async function renderReview(id) {
     classified.moves.forEach((c, i) => { if (c) { const col = game.moves[i].color; counts[col][c.cls] = (counts[col][c.cls] || 0) + 1; } });
     const done = evals.every(Boolean);
     const fmt = (a) => (a == null ? '–' : a.toFixed(1));
-    const est = (col) => { const r = estimateRating(acc[col]); return r && done ? r : '–'; };
+    const est = (col) => {
+      const n = (k) => counts[col][k] || 0;
+      const r = estimateRating(acc[col], { rating: ratings[col], blunders: n('blunder') + n('miss'), mistakes: n('mistake') });
+      return r && done ? r : '–';
+    };
     const nm = (c) => esc((c === 'w' ? H.White : H.Black) || (c === 'w' ? 'White' : 'Black'));
     $('#summary').innerHTML = `
       <div class="sum-grid">
@@ -877,7 +965,8 @@ async function renderReview(id) {
 
   function recompute() {
     classified = classifyGame(game, evals, book);
-    acc = gameAccuracy(game, evals, classified);
+    acc = gameAccuracy(game, evals, classified, ratings);
+    earnedCache = null; claimIfDone();
     renderMoves(); renderSummary();
     update();
   }
@@ -907,6 +996,7 @@ async function renderReview(id) {
   cleanup = () => { alive = false; stopAuto(); document.removeEventListener('keydown', onKey); if (engine) engine.stop(); cg.destroy(); };
 
   recompute();
+  if (startPly) go(startPly);
 
   // ---- analysis loop ----
   const todo = positions.map((_, i) => i).filter((i) => !evals[i]);

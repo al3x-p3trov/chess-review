@@ -118,6 +118,37 @@ function materialWord(n) {
   return 'material';
 }
 
+/**
+ * What kind of threat does the move just played create? Used for the "Tricky" classification.
+ * Returns a Set of 'mate' | 'fork' | 'win' | 'check'.
+ */
+export function threatKinds(fenAfter, color, toSq) {
+  const kinds = new Set();
+  try {
+    const ch = new Chess(fenAfter);
+    if (ch.inCheck()) kinds.add('check');
+    if (toSq && forkTargets(ch, toSq).length >= 2) kinds.add('fork');
+    for (const th of threatsOf(fenAfter, color)) kinds.add(th.type === 'mate' ? 'mate' : 'win');
+  } catch { /* ignore */ }
+  return kinds;
+}
+
+/** The idea behind an engine line from `fen`, told to the side to move. */
+export function lineIdea(fen, pv) {
+  if (!pv || !pv.length) return '';
+  const color = fen.split(' ')[1];
+  const ch = new Chess(fen), sans = [];
+  for (const u of pv.slice(0, 6)) { const m = mv(ch, u); if (!m) break; sans.push(m.san); if (ch.isCheckmate()) return `It leads to checkmate: ${sans.join(' ')}.`; }
+  const swing = pvSwing(fen, pv, color, 6);
+  const first = new Chess(fen); const m0 = mv(first, pv[0]);
+  const th = m0 ? threatText(threatsOf(first.fen(), color)) : '';
+  if (swing >= 1) return `It wins ${materialWord(swing)}: ${sans.slice(0, 5).join(' ')}.`;
+  if (m0 && forkTargets(first, m0.to).length >= 2) return `${m0.san} forks ${list(forkTargets(first, m0.to).slice(0, 2).map((f) => 'the ' + NAME[f.type]))}.`;
+  if (th) return `${m0.san} — ${th}.`;
+  if (swing <= -1) return `The point: ${sans.slice(0, 4).join(' ')} — the material comes back with a better position.`;
+  return `The plan: ${sans.slice(0, 4).join(' ')}.`;
+}
+
 const list = (arr) => (arr.length <= 1 ? arr.join('') : arr.slice(0, -1).join(', ') + ' and ' + arr[arr.length - 1]);
 
 

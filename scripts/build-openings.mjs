@@ -16,3 +16,17 @@ for (const f of ['a', 'b', 'c', 'd', 'e']) {
 }
 writeFileSync(new URL('../public/openings.json', import.meta.url), JSON.stringify(out));
 console.log(Object.keys(out).length, 'positions');
+
+// public/opening-lines.json: [[eco, name, "e4 e5 Nf3 ..."], ...] — the move lists, for the "Learn This Line" trainer.
+const lines = [];
+for (const f of ['a', 'b', 'c', 'd', 'e']) {
+  const rows = readFileSync(new URL(`./data/${f}.tsv`, import.meta.url), 'utf8').trim().split('\n').slice(1);
+  for (const row of rows) {
+    const [eco, name, pgn] = row.split('\t');
+    const c = new Chess();
+    c.loadPgn(pgn);
+    lines.push([eco, name, c.history().join(' ')]);
+  }
+}
+writeFileSync(new URL('../public/opening-lines.json', import.meta.url), JSON.stringify(lines));
+console.log(lines.length, 'lines');

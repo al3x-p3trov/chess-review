@@ -42,6 +42,12 @@ Lichess links work directly (Lichess allows CORS).
   gets analysed and classified (best / mistake / blunder…), and the coach explains it.
 - **Retry (↻)** — on a bad move, try to find the better move yourself; hint and "show" if you're stuck.
 - **Highlights** — the key moments of the game in one list, with autoplay.
+- **Tricky (!?)** — Chess.com's newest class: a good move or inaccuracy that sets a trap (a sacrifice, fork or mate threat the best move doesn't make) and leaves the opponent only one good reply.
+- **Best move inside variations** — while exploring a line, a blue arrow and "Best now" show the engine's move, and Explain tells you the idea behind it (what it wins, forks or threatens).
+- **Report** — Report Card (Openings / Tactics / Strategy / Endgame), "what you could have done better" with Retry, a focus tip, strengths, and Skills points.
+- **Learn This Line** — opening trainer: learn the book line you played move by move with explanations, then practise it from memory until it's mastered. 3,800+ lines, search, and your own openings.
+- **Stats** — trends across all your reviews: accuracy, report-card averages, most common mistakes, your openings with results, your best moves, and Skills.
+- Accuracy is a CAPS2-like model (rating-aware win chances, averaged per-move scores). It's calibrated on real Chess.com reviews, but CAPS2 itself is closed, so numbers can still differ a little.
 - Clocks (when the game has them), captured material, eval graph, play/pause, keyboard ← → Space Esc.
 
 ## How the review works (research notes)

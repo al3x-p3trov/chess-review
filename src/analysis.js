@@ -1,10 +1,12 @@
 // Move classification + accuracy, modelled on Chess.com "Classification V2" (Expected Points)
 // thresholds published in their help center, with Lichess's open accuracy formula.
 import { Chess } from 'chess.js';
+import { threatKinds } from './tactics.js';
 
 export const CLASSES = {
   brilliant:  { label: 'Brilliant',  sym: '!!', color: '#1baca6' },
   great:      { label: 'Great',      sym: '!',  color: '#5c8bb0' },
+  tricky:     { label: 'Tricky',     sym: '!?', color: '#a77fd6' },
   best:       { label: 'Best',       sym: '★',  color: '#81b64c' },
   excellent:  { label: 'Excellent',  sym: '👍', color: '#96bc4b' },
   good:       { label: 'Good',       sym: '✓',  color: '#95b776' },
@@ -14,7 +16,7 @@ export const CLASSES = {
   miss:       { label: 'Miss',       sym: '✗',  color: '#ee6b55' },
   blunder:    { label: 'Blunder',    sym: '??', color: '#ca3431' },
 };
-export const CLASS_ORDER = ['brilliant', 'great', 'best', 'excellent', 'good', 'book', 'inaccuracy', 'mistake', 'miss', 'blunder'];
+export const CLASS_ORDER = ['brilliant', 'great', 'tricky', 'best', 'excellent', 'good', 'book', 'inaccuracy', 'mistake', 'miss', 'blunder'];
 
 const VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 
@@ -49,6 +51,13 @@ export function terminalEval(fen) {
 }
 
 const lineWp = (line) => winPct(line.cp, line.mate);
+
+/** A piece moving back toward its own side (pawns can't retreat). */
+function isRetreat(mv) {
+  if (mv.piece === 'p' || mv.captured) return false;
+  const d = +mv.to[1] - +mv.from[1];
+  return mv.color === 'w' ? d < 0 : d > 0;
+}
 
 function sacrifice(fenAfter, move) {
   // After our move it's the opponent's turn. Can they win material worth >= a minor piece
@@ -120,6 +129,21 @@ export function classifyGame(game, evals, book) {
       const prev = out[i - 1];
       if ((cls === 'mistake' || cls === 'blunder') && prev && (prev.cls === 'mistake' || prev.cls === 'blunder' || prev.cls === 'miss') &&
           before >= 60 && after >= 30) cls = 'miss';
+
+      // Tricky: a Good move or Inaccuracy that puts the opponent in a hard spot — a sacrifice or a
+      // tactical threat (fork, mate threat, attack) that isn't the same kind of threat as the best move,
+      // and after which the opponent has only one good reply. Retreats and simple recaptures don't count.
+      if ((cls === 'good' || cls === 'inaccuracy') && !recapture && !isRetreat(mv) && evA.lines?.[1] && after >= 25) {
+        const mine = threatKinds(mv.after, mv.color, mv.to);
+        const sac = sacrifice(mv.after, mv);
+        if (mine.has('mate') || mine.has('fork') || mine.has('win') || sac) {
+          let bestKinds = new Set();
+          if (bestUci) { try { const cb = new Chess(mv.before); const bm = cb.move({ from: bestUci.slice(0, 2), to: bestUci.slice(2, 4), promotion: bestUci[4] || 'q' }); bestKinds = threatKinds(cb.fen(), mv.color, bm.to); } catch { /* */ } }
+          const same = [...mine].some((k) => k !== 'check' && bestKinds.has(k));
+          const oppBest = lineWp(evA.lines[0]), oppSecond = lineWp(evA.lines[1]); // opponent's POV
+          if (!same && oppBest - oppSecond >= 12) cls = 'tricky';
+        }
+      }
     }
 
     out.push({
@@ -156,42 +180,69 @@ export function moveAccuracy(before, after) {
   return Math.max(0, Math.min(100, raw + 1));
 }
 
-/** Lichess-style game accuracy: volatility-weighted mean blended with harmonic mean. */
-export function gameAccuracy(game, evals, classified) {
-  const wps = evals.map((e, i) => (e ? whiteEval(e, i === 0 ? game.startFen : game.moves[i - 1].after).wp : 50));
-  const n = wps.length;
-  const win = Math.max(2, Math.min(8, Math.floor(n / 10)));
-  const windows = [];
-  for (let i = 0; i < n - 1; i++) {
-    const s = Math.max(0, Math.min(i, n - win));
-    const slice = wps.slice(s, s + win);
-    const mean = slice.reduce((a, b) => a + b, 0) / slice.length;
-    const sd = Math.sqrt(slice.reduce((a, b) => a + (b - mean) ** 2, 0) / slice.length);
-    windows.push(Math.max(0.5, Math.min(12, sd)));
-  }
+// ---- Accuracy (CAPS2-like) ----
+// Chess.com's CAPS2 is closed-source. What they publish: winning chances depend on the player's rating
+// and the engine eval, and scores are meant to feel like a school test (most games 50-95).
+// This model: a rating-aware win-probability curve (lower-rated players convert advantages less
+// reliably, so the curve is flatter), a per-move score from the win-% the move gave away, and a
+// plain average over the player's moves. Calibrated on real Chess.com reviews.
+const kFor = (rating) => Math.max(0.0025, Math.min(0.0045, 0.0022 + (rating || 1500) * 0.000001));
+const wpR = (cp, rating) => 100 / (1 + Math.exp(-kFor(rating) * Math.max(-2000, Math.min(2000, cp))));
+const capsMove = (drop) => Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.1 * drop) - 3.1669));
+
+/** White-POV centipawns for each position (mate = ±10000). */
+export function whiteCps(game, evals) {
+  return evals.map((e, i) => {
+    if (!e) return null;
+    const fen = i ? game.moves[i - 1].after : game.startFen;
+    const s = fen.split(' ')[1] === 'w' ? 1 : -1;
+    if (e.terminal) return e.terminal.mated ? (e.terminal.mated === 'w' ? -10000 : 10000) : 0;
+    const l = e.lines[0];
+    if (!l) return 0;
+    return l.mate != null ? s * (l.mate > 0 ? 10000 : -10000) : s * l.cp;
+  });
+}
+
+/** Per-move CAPS-style accuracy for every ply (null when not analysed). */
+export function moveAccuracies(game, evals, ratings = {}) {
+  const cp = whiteCps(game, evals);
+  return game.moves.map((m, i) => {
+    if (cp[i] == null || cp[i + 1] == null) return null;
+    const sg = m.color === 'w' ? 1 : -1, r = ratings[m.color];
+    return capsMove(Math.max(0, wpR(sg * cp[i], r) - wpR(sg * cp[i + 1], r)));
+  });
+}
+
+/** Game accuracy per side, optionally per ply range [from, to). */
+export function gameAccuracy(game, evals, classified, ratings = {}, range) {
+  const per = moveAccuracies(game, evals, ratings);
   const res = {};
   for (const color of ['w', 'b']) {
-    let wsum = 0, wacc = 0, hsum = 0, cnt = 0;
-    classified.moves.forEach((c, i) => {
-      if (!c || game.moves[i].color !== color) return;
-      const a = c.accuracy, w = windows[i] ?? 1;
-      wsum += w; wacc += a * w; hsum += 1 / Math.max(a, 1); cnt++;
-    });
-    if (!cnt) { res[color] = null; continue; }
-    res[color] = (wacc / wsum + cnt / hsum) / 2;
+    const a = per.filter((x, i) => x != null && game.moves[i].color === color && (!range || (i >= range[0] && i < range[1])));
+    res[color] = a.length ? a.reduce((s, x) => s + x, 0) / a.length : null;
   }
   return res;
 }
 
-/** Very rough performance estimate from accuracy (for fun, like a "game rating"). */
-export function estimateRating(acc) {
+const TYPICAL = [[0, 52], [400, 60], [800, 68], [1200, 74], [1600, 79], [2000, 84], [2400, 88], [2800, 92], [3200, 95]];
+function lerp(pts, x, inv) {
+  const P = inv ? pts.map(([a, b]) => [b, a]) : pts;
+  if (x <= P[0][0]) return P[0][1];
+  for (let k = 1; k < P.length; k++) if (x <= P[k][0]) { const [a0, r0] = P[k - 1], [a1, r1] = P[k]; return r0 + ((x - a0) / (a1 - a0)) * (r1 - r0); }
+  return P[P.length - 1][1];
+}
+
+/**
+ * "Game rating" — the rating whose typical accuracy matches this game, anchored to the player's
+ * real rating when known, minus a penalty for each game-changing error (Chess.com's Game Rating
+ * clearly weighs big errors more than the accuracy number does).
+ */
+export function estimateRating(acc, opts = {}) {
   if (acc == null) return null;
-  const pts = [[0, 100], [40, 250], [50, 500], [60, 900], [70, 1400], [80, 2000], [90, 2600], [95, 2900], [100, 3200]];
-  let r = 3200;
-  for (let k = 1; k < pts.length; k++) {
-    if (acc <= pts[k][0]) { const [a0, r0] = pts[k - 1], [a1, r1] = pts[k]; r = r0 + ((acc - a0) / (a1 - a0)) * (r1 - r0); break; }
-  }
-  return Math.round(r / 25) * 25;
+  const { rating, blunders = 0, mistakes = 0 } = opts;
+  let r = rating ? rating + (acc - lerp(TYPICAL, rating)) * 40 : lerp(TYPICAL, acc, true);
+  r -= blunders * 150 + mistakes * 60;
+  return Math.max(100, Math.min(3200, Math.round(r / 25) * 25));
 }
 
 /** One-line coach-style explanation for a move */

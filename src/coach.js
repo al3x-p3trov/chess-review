@@ -108,6 +108,7 @@ export function coachLine(mv, c, ctx) {
   const generic = {
     brilliant: ['A brilliant idea!', 'Wow. That is a brilliant move.'],
     great: ['A great find — the only move that keeps the edge.', 'Great move!'],
+    tricky: ['Sneaky! Not the engine\'s top choice, but it sets a real trap for the opponent.', 'A tricky move — your opponent has only one good answer here.'],
     best: ['Excellent move. Top marks.', "That's the engine's top choice.", 'Nicely played.'],
     excellent: [`${They} played one of the top moves in this position.`, 'Excellent move.'],
     good: ['A solid move.', 'Fine, though there was something a bit more precise.'],
