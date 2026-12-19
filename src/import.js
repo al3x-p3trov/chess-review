@@ -14,7 +14,14 @@ export function parseGame(pgn) {
   const headers = c.getHeaders();
   const history = c.history({ verbose: true });
   const startFen = headers.FEN || (history[0] ? history[0].before : DEFAULT_POSITION);
+  // clock comments ([%clk h:mm:ss]) by position
+  const clk = new Map();
+  for (const { fen, comment } of c.getComments()) {
+    const m = /\[%clk\s+(\d+):(\d+):(\d+(?:\.\d+)?)\]/.exec(comment || '');
+    if (m) clk.set(fen, +m[1] * 3600 + +m[2] * 60 + +m[3]);
+  }
   const moves = history.map((m) => ({
+    clk: clk.has(m.after) ? clk.get(m.after) : null,
     san: m.san, from: m.from, to: m.to, color: m.color, piece: m.piece,
     captured: m.captured, promotion: m.promotion, before: m.before, after: m.after,
     flags: m.flags,
@@ -47,7 +54,7 @@ async function loadLichess(u) {
   let id = seg[0] === 'game' && seg[1] === 'export' ? seg[2] : seg[0];
   if (!id || id.length < 8) throw new Error("That doesn't look like a Lichess game link.");
   id = id.slice(0, 8);
-  const r = await fetch(`https://lichess.org/game/export/${id}?clocks=false&evals=false&literate=false`, {
+  const r = await fetch(`https://lichess.org/game/export/${id}?clocks=true&evals=false&literate=false`, {
     headers: { Accept: 'application/x-chess-pgn' },
   });
   if (!r.ok) throw new Error(`Lichess returned ${r.status} for that game.`);
@@ -160,7 +167,9 @@ function callbackToPgn(json, g) {
   const game = json.game || json;
   const h = game.pgnHeaders || {};
   const c = new Chess(h.FEN || DEFAULT_POSITION);
-  for (const m of decodeTcn(game.moveList || '')) c.move(m);
+  const ts = String(game.moveTimestamps || '').split(',').filter(Boolean).map(Number); // tenths of a second left
+  const fmt = (t) => { const s = t / 10; return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${(s % 60).toFixed(1).padStart(4, '0')}`; };
+  decodeTcn(game.moveList || '').forEach((m, i) => { c.move(m); if (ts[i] != null && !Number.isNaN(ts[i])) c.setComment(`[%clk ${fmt(ts[i])}]`); });
   for (const [k, v] of Object.entries(h)) c.setHeader(k, String(v));
   c.setHeader('Link', `https://www.chess.com/game/${g.type}/${g.id}`);
   return c.pgn();

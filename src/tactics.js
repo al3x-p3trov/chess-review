@@ -90,7 +90,7 @@ function threatsOf(fen, color) {
     ch.move(m);
     const mate = ch.isCheckmate();
     ch.undo();
-    if (mate) { out.push({ type: 'mate', san: m.san, to: m.to }); break; }
+    if (mate) { out.push({ type: 'mate', san: m.san, from: m.from, to: m.to }); break; }
   }
   for (const s of SQUARES) {
     const p = ch.get(s);
@@ -129,12 +129,17 @@ const list = (arr) => (arr.length <= 1 ? arr.join('') : arr.slice(0, -1).join(',
 export function explainMove(mvObj, c, evB, evA, prevMv) {
   if (!c) return [];
   const out = [];
+  const shapes = []; // chessground arrows for the Explain view
+  const hl = new Map(); // square -> css class
+  out.shapes = shapes; out.hl = hl;
+  const arrow = (from, to, brush = 'yellow') => shapes.push({ orig: from, dest: to, brush });
+  const threatShapes = (th, brush) => { for (const t of th) { if (t.type === 'mate') arrow(t.from, t.to, brush); else hl.set(t.sq, 'tac-red'); } };
   const me = mvObj.color;
   const after = new Chess(mvObj.after);
   const before = new Chess(mvObj.before);
   const bad = ['inaccuracy', 'mistake', 'miss', 'blunder'].includes(c.cls);
 
-  if (after.isCheckmate()) return ['Checkmate! Game over.'];
+  if (after.isCheckmate()) { out.push('Checkmate! Game over.'); return out; }
 
   // ---------- what the played move does ----------
   const own = [];
@@ -150,7 +155,8 @@ export function explainMove(mvObj, c, evB, evA, prevMv) {
     const g = pvSwing(mvObj.before, [mvObj.from + mvObj.to + (mvObj.promotion || ''), ...evA.lines[0].pv], me);
     if (g >= 2) own.push(`${mvObj.san} wins ${materialWord(g)}.`);
   }
-  if (!own.length && !bad) { const th = threatsOf(mvObj.after, me); const tt = threatText(th); if (tt && th.some((t) => t.type === 'mate')) own.push(`${mvObj.san} is strong, ${tt}.`); }
+  if (!own.length && !bad) { const th = threatsOf(mvObj.after, me); const tt = threatText(th); if (tt && th.some((t) => t.type === 'mate')) { own.push(`${mvObj.san} is strong, ${tt}.`); threatShapes(th, 'yellow'); } }
+  if (ft.length) for (const x of ft) { arrow(mvObj.to, x.sq); hl.set(x.sq, 'tac-red'); }
   if (ft.length) own.push(`${mvObj.san} is a fork! Your ${NAME[mvObj.piece]} attacks the ${list(ft.map((x) => NAME[x.type]))}.`);
   if (c.cls === 'brilliant') {
     const sac = SQUARES.find((s) => { const p = after.get(s); return p && p.color === me && p.type !== 'p' && isHanging(after, s); });
@@ -171,27 +177,33 @@ export function explainMove(mvObj, c, evB, evA, prevMv) {
   const threats = [];
   if (replyLine && replyLine.mate != null && replyLine.mate > 0) {
     const t = new Chess(mvObj.after); const r = mv(t, reply);
+    if (r) arrow(r.from, r.to, 'red');
     threats.push(replyLine.mate === 1 ? `This allows checkmate: ${r ? r.san : reply}.` : `This allows a forced checkmate in ${replyLine.mate}, starting with ${r ? r.san : reply}.`);
   } else if (reply) {
     const t = new Chess(mvObj.after);
     const r = mv(t, reply);
     if (r) {
+      arrow(r.from, r.to, 'red');
       const hangingMine = SQUARES.filter((s) => { const p = after.get(s); return p && p.color === me && VAL[p.type] >= 3 && isHanging(after, s); });
       const rf = forkTargets(t, r.to);
       const swing = -pvSwing(mvObj.after, replyLine.pv, me); // material the opponent wins
       if (r.captured && hangingMine.includes(r.to)) {
         const moved = r.to === mvObj.to;
+        hl.set(r.to, 'tac-red');
         threats.push(moved
           ? `This puts your ${NAME[r.captured]} on ${r.to} where it can be taken: ${r.san}.`
           : `This leaves your ${NAME[r.captured]} on ${r.to} hanging — ${r.san} takes it.`);
       } else if (rf.length && rf.length >= 2) {
+        for (const x of rf) { arrow(r.to, x.sq, 'yellow'); hl.set(x.sq, 'tac-red'); }
         threats.push(`This allows ${r.san}, a fork that attacks your ${list(rf.map((x) => NAME[x.type]))}.`);
       } else if (swing >= 2) {
         threats.push(`This loses ${materialWord(swing)} after ${r.san}.`);
       } else if (!r.captured && threatText(threatsOf(t.fen(), opp(me)))) {
+        threatShapes(threatsOf(t.fen(), opp(me)), 'yellow');
         threats.push(`This allows ${r.san}, ${threatText(threatsOf(t.fen(), opp(me)))}.`);
       } else if (hangingMine.length && !r.captured) {
         const s = hangingMine[0];
+        hl.set(s, 'tac-red');
         threats.push(`Your ${NAME[after.get(s).type]} on ${s} is left undefended.`);
       }
     }

@@ -32,6 +32,18 @@ cd worker && npx wrangler deploy
 
 Lichess links work directly (Lichess allows CORS).
 
+## Reviewing a game
+
+- **Coach** — every move gets a headline (`c5 is a blunder`), the eval, and a short comment in plain words.
+- **Explain** — the full reason, drawn on the board: red arrow = how the move is punished, yellow = the threat or fork,
+  red squares = pieces left hanging. "Show how it's punished" adds the engine's refutation as a line.
+- **Best** — adds the engine's best line as a variation under the move, so you can step through it.
+- **Play your own moves** — drag any piece at any point (in the game or inside a line). Your move becomes a variation,
+  gets analysed and classified (best / mistake / blunder…), and the coach explains it.
+- **Retry (↻)** — on a bad move, try to find the better move yourself; hint and "show" if you're stuck.
+- **Highlights** — the key moments of the game in one list, with autoplay.
+- Clocks (when the game has them), captured material, eval graph, play/pause, keyboard ← → Space Esc.
+
 ## How the review works (research notes)
 
 Chess.com's Game Review (Classification V2) runs Stockfish and turns evaluations into **Expected Points** —
